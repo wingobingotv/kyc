@@ -1,0 +1,92 @@
+<!doctype html>
+<!-- Static design preview for Phase 0. No camera, network or real checks. ?lang=fa|en &theme=dark|light &view=all|flow|capture|status|desktop -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WingoBingo KYC preview</title>
+<style>
+:root{--bg:#08111f;--card:#0f1c30;--raise:#16263e;--line:#243852;--text:#f2f6fb;--soft:#b4c2d4;--teal:#2dd4bf;--on-teal:#04211d;--brand:#f7941d;--red:#f87171;--amber:#fbbf24;--cam:#1b2a3f}
+.light{--bg:#eef2f7;--card:#fff;--raise:#f3f6fa;--line:#d3dce7;--text:#0f1c30;--soft:#4b5d74;--teal:#0f766e;--on-teal:#fff;--brand:#b45309;--red:#b91c1c;--amber:#92400e;--cam:#24364f}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,"Segoe UI",Vazirmatn,"Geeza Pro",Tahoma,sans-serif;padding:32px}
+.grid{display:flex;flex-wrap:wrap;gap:36px 28px}
+figure{width:320px}
+figcaption{color:var(--soft);font-size:13px;margin-bottom:8px}
+.phone{height:640px;background:var(--card);border:1px solid var(--line);border-radius:28px;overflow:hidden;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;justify-content:space-between;padding:16px 18px 10px;font-size:13px;color:var(--soft)}
+.brand{font-weight:700;color:var(--text)}.brand b{color:var(--brand)}
+.bar{height:4px;background:var(--line);margin:0 18px;border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--teal)}
+.body{flex:1;padding:20px 18px;display:flex;flex-direction:column;gap:12px;min-height:0}
+h2{font-size:21px;line-height:1.4}p{color:var(--soft)}
+.foot{padding:12px 18px 20px;display:grid;gap:8px}
+.btn{min-height:50px;border-radius:14px;display:grid;place-items:center;font-weight:650;background:var(--teal);color:var(--on-teal)}
+.btn.alt{background:none;color:var(--text);border:1px solid var(--line)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.row.on{border-color:var(--teal);box-shadow:inset 0 0 0 1px var(--teal)}
+.row small{color:var(--soft);white-space:nowrap}
+.icon{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;font-size:28px;font-weight:700;border:2px solid currentColor;margin-top:24px}
+.teal{color:var(--teal)}.red{color:var(--red)}.amber{color:var(--amber)}
+.cam{position:relative;background:var(--cam);border-radius:20px;flex:1;display:grid;place-items:center;color:#dbe6f3;font-size:13px;text-align:center;min-height:0;padding:12px}
+.card-frame{width:84%;aspect-ratio:1.586;border:3px solid #2dd4bf;border-radius:14px;display:grid;place-items:center}
+.face{width:58%;aspect-ratio:.76;border:3px solid #2dd4bf;border-radius:50%;display:grid;place-items:center}
+.pip{position:absolute;inset-block-end:12px;inset-inline-end:12px;width:84px;height:112px;border-radius:12px;background:#34495f;border:1px solid #6b8099;display:grid;place-items:center;font-size:11px}
+.cam.small .pip{inset-block:12px auto;width:62px;height:76px;font-size:9px;line-height:1.4}
+.btn.wait{opacity:.45}
+.rec{position:absolute;inset-block-start:12px;inset-inline-start:12px;background:#000a;color:#fff;border-radius:20px;padding:2px 10px;font-size:12px}.rec:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#f87171;margin-inline-end:6px}
+.say{background:var(--raise);border-inline-start:3px solid var(--teal);border-radius:12px;padding:10px 14px;color:var(--text)}
+.ctl{display:flex;justify-content:space-between;gap:6px}.ctl span{flex:1;min-height:46px;border:1px solid var(--line);border-radius:12px;display:grid;place-items:center;font-size:12px;background:var(--raise)}.ctl .end{color:var(--red)}
+.wave{display:flex;gap:7px;align-items:center;height:110px}.wave i{width:8px;border-radius:8px;background:#2dd4bf}
+.desk{width:1240px;height:720px;background:var(--card);border:1px solid var(--line);border-radius:22px;display:grid;grid-template-columns:1fr 330px;gap:20px;padding:20px}
+.desk .main{display:flex;flex-direction:column;gap:14px;min-height:0}.desk .side{display:flex;flex-direction:column;gap:10px}.desk .pip{width:220px;height:150px;font-size:13px}.desk .ctl span{min-height:52px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="grid" id="g"></div>
+<script>
+const q=new URLSearchParams(location.search),L=q.get('lang')==='en'?'en':'fa',view=q.get('view')||'all';
+document.documentElement.lang=L;document.documentElement.dir=L==='fa'?'rtl':'ltr';
+if(q.get('theme')==='light')document.body.className='light';
+const t=(fa,en)=>L==='fa'?fa:en;
+const S={
+ help:t('کمک یا روش جایگزین','Help or another way'),next:t('ادامه','Continue'),officer:t('ویدئوی کارشناس هوش مصنوعی','AI officer video'),
+ you:t('دوربین شما','Your camera'),rec:t('در حال ضبط','Recording'),mic:t('میکروفون','Mic'),cam:t('دوربین','Camera'),spk:t('بلندگو','Speaker'),end:t('خروج','Leave'),sup:t('پشتیبانی','Support')};
+const ctl=`<div class="ctl"><span>${S.mic}</span><span>${S.cam}</span><span>${S.spk}</span><span>${S.sup}</span><span class="end">${S.end}</span></div>`;
+const row=(a,b='',on)=>`<div class="row ${on?'on':''}"><span>${a}</span><small>${b}</small></div>`;
+const st=(c,i,h,p)=>`<div class="icon ${c}">${i}</div><h2>${h}</h2><p>${p}</p>`;
+const h=(a,b='')=>`<h2>${a}</h2>${b?`<p>${b}</p>`:''}`;
+// [group, English name, progress %, body, primary, secondary]
+const X=[
+['flow','Verification required',0,st('amber','!',t('تأیید هویت لازم است','Please verify your identity'),t('برای ادامهٔ برداشت باید هویت خود را تأیید کنید. پشتیبانی و اطلاعات حساب همچنان در دسترس است.','You need to verify your identity before you can withdraw. Support and your account details stay available.'))+row(t('مهلت','Deadline'),t('۲۲ دی ۱۴۰۵','12 January 2027')),t('شروع تأیید هویت','Start verification'),S.help],
+['flow','Welcome',5,h(t('خوش آمدید','Welcome'),t('یک دستیار هوش مصنوعی شما را راهنمایی می‌کند. تصمیم نهایی را یک انسان می‌گیرد.','An AI assistant will guide you. A person makes the final decision.'))+row(t('مدرک شناسایی','Identity document'))+row(t('بررسی چهره','Face check'))+row(t('اظهارنامهٔ ویدئویی','Video declaration')),S.next,S.help],
+['flow','Privacy notice',8,h(t('حریم خصوصی و رضایت','Privacy and consent'),t('هر مورد را جداگانه انتخاب کنید.','Choose each one separately.'))+row(t('پردازش مدرک شناسایی','Use of my identity document'),t('لازم','Required'),1)+row(t('بررسی بیومتریک چهره','Biometric face check'),t('روش جایگزین دارد','Another way exists'))+row(t('ضبط این جلسه','Recording of this session'),t('روش جایگزین دارد','Another way exists')),t('ثبت انتخاب‌ها','Save my choices'),t('بدون بیومتریک ادامه می‌دهم','Continue without biometrics')],
+['flow','Device preparation',12,h(t('بررسی دستگاه','Device check'))+row(t('دوربین','Camera'),t('کار می‌کند','Working'),1)+row(t('میکروفون','Microphone'),t('در حال بررسی','Checking'))+row(t('پخش صدا','Sound'),t('بررسی نشده','Not checked'))+row(t('اینترنت','Connection'),t('بررسی نشده','Not checked'))+row(t('نور محیط','Lighting'),t('بررسی نشده','Not checked')),t('لطفاً صبر کنید','Please wait'),S.help],
+['flow','Country selection',16,h(t('کشور صادرکنندهٔ مدرک','Country that issued your document'))+row(t('جست‌وجوی کشور','Search countries'))+row(t('ایران','Iran'),'',1)+row(t('ترکیه','Türkiye'))+row(t('امارات متحدهٔ عربی','United Arab Emirates')),S.next],
+['flow','Document selection',20,h(t('کدام مدرک را دارید؟','Which document do you have?'))+row(t('کارت ملی','National ID card'),t('رو و پشت','Front and back'),1)+row(t('گذرنامه','Passport'),t('یک صفحه','One page'))+row(t('اجازهٔ اقامت','Residence permit'),t('رو و پشت','Front and back')),S.next,t('هیچ‌کدام را ندارم','I have none of these')],
+['flow','Voice call',24,`<div class="cam"><span class="rec">${S.rec}</span><div class="wave">${[30,62,96,54,104,72,40,80,34].map(x=>`<i style="height:${x}px"></i>`).join('')}</div></div><div class="say">${t('سلام، من دستیار هوش مصنوعی هستم. آماده‌اید؟','Hello, I am an AI assistant. Are you ready?')}</div>${ctl}`],
+['flow','Video call',24,`<div class="cam"><span class="rec">${S.rec}</span>${S.officer}<div class="pip">${S.you}</div></div><div class="say">${t('لطفاً روی کارت ملی خود را نشان دهید.','Please show the front of your ID card.')}</div>${ctl}`],
+['capture','Front capture',32,`<div class="cam small"><span class="rec">${S.rec}</span><div class="card-frame">${t('روی کارت را در کادر بگذارید','Fit the front inside the frame')}</div><div class="pip">${S.officer}</div></div><div class="say amber">${t('نور روی کارت افتاده است. کمی آن را کج کنید.','There is glare. Tilt the card slightly.')}</div>`,t('عکس گرفتن','Take photo')],
+['capture','Back capture',40,`<div class="cam small"><span class="rec">${S.rec}</span><div class="card-frame">${t('پشت کارت را در کادر بگذارید','Fit the back inside the frame')}</div><div class="pip">${S.officer}</div></div><div class="say">${t('روی کارت دریافت شد. حالا آن را برگردانید.','Front received. Now turn the card over.')}</div>`,t('عکس گرفتن','Take photo')],
+['capture','Document analysis',48,h(t('اطلاعات را بررسی کنید','Check your details'),t('اگر چیزی اشتباه است آن را اصلاح کنید.','Correct anything that is wrong.'))+row(t('نام','Name'),t('سارا نمونه','Sara Sample'))+row(t('تاریخ تولد','Date of birth'),t('۱۳۷۰/۰۱/۱۵','4 April 1991'))+row(t('شمارهٔ ملی','National number'),t('خوانده نشد','Could not be read')),t('تأیید و ادامه','Confirm and continue'),t('اصلاح','Correct')],
+['capture','Liveness challenge',58,`<div class="cam small"><span class="rec">${S.rec}</span><div class="face">${t('سر خود را به راست بچرخانید','Turn your head to the right')}</div><div class="pip">${S.officer}</div></div><div class="say">${t('حرکت ۲ از ۳','Movement 2 of 3')}</div>`,null,t('نمی‌توانم این حرکت را انجام دهم','I cannot do this movement')],
+['capture','Facial verification',68,`<div class="cam small"><span class="rec">${S.rec}</span><div class="face">${t('مستقیم نگاه کنید','Look straight ahead')}</div><div class="pip">${S.officer}</div></div><div class="say">${t('تصویر چهره با عکس مدرک مقایسه می‌شود.','Your face will be compared with your document photo.')}</div>`],
+['capture','Video declaration',80,`<div class="cam small"><span class="rec">${S.rec}</span><div class="face">${S.you}</div></div><div class="say">${t('«من، سارا نمونه، تأیید می‌کنم که مالک و استفاده‌کنندهٔ شخصی این حساب کاربری در وینگو بینگو هستم. کد احراز هویت من ۴۸۲۷ است.»','“I, Sara Sample, confirm that I am the owner and personal user of this WingoBingo account. My verification code is 4827.”')}</div>`,t('شروع خواندن','Start reading')],
+['status','Processing',90,st('teal','…',t('در حال آماده‌سازی پرونده','Preparing your case'),t('می‌توانید این صفحه را ببندید. اطلاعات شما ذخیره شده است.','You can close this page. Your information is saved.'))],
+['status','Submitted',100,st('teal','✓',t('مدارک شما دریافت شد','We received your information'),t('این به معنی تأیید نیست. یک نفر آن را بررسی می‌کند.','This is not an approval yet. A person will review it.'))+row(t('شمارهٔ پیگیری','Reference'),'KYC-4F7Q'),t('بازگشت به وینگو بینگو','Back to WingoBingo')],
+['status','Under review',100,st('teal','◷',t('در حال بررسی','Under review'),t('نتیجه را با ایمیل اطلاع می‌دهیم.','We will email you the result.')),t('بازگشت به وینگو بینگو','Back to WingoBingo'),S.help],
+['status','Partial resubmission',32,st('amber','↻',t('فقط یک مورد لازم است','Only one item is needed'),t('عکس پشت کارت تار بود. بقیهٔ موارد حفظ شده‌اند.','The photo of the back was blurred. Everything else is kept.'))+row(t('پشت کارت ملی','Back of ID card'),t('دوباره','Repeat'),1),t('گرفتن دوبارهٔ عکس','Take it again')],
+['status','Approved',100,st('teal','✓',t('هویت شما تأیید شد','You are verified'),t('محدودیت حساب به‌زودی برداشته می‌شود.','The limit on your account will be lifted shortly.')),t('بازگشت به وینگو بینگو','Back to WingoBingo')],
+['status','Rejected',100,st('red','×',t('هویت شما تأیید نشد','We could not verify you'),t('می‌توانید درخواست بررسی دوباره توسط شخص دیگری بدهید.','You can ask for another person to review the decision.')),t('درخواست بررسی دوباره','Request another review'),t('تماس با پشتیبانی','Contact support')],
+['status','Expired session',40,st('amber','◷',t('زمان جلسه تمام شد','Your session timed out'),t('مراحل انجام‌شده ذخیره شده‌اند.','The steps you finished are saved.')),t('ورود دوباره و ادامه','Sign in again and continue')],
+['status','Technical error',48,st('red','!',t('مشکلی از طرف ما پیش آمد','Something went wrong on our side'),t('این خطا بر نتیجهٔ شما اثر ندارد. مدارک شما ذخیره شده است.','This does not affect your result. Your documents are saved.')),t('تلاش دوباره','Try again'),S.help],
+['status','Support and alternatives',0,h(t('چطور کمک کنیم؟','How can we help?'))+row(t('گفت‌وگو با یک انسان','Talk to a person'))+row(t('ادامه بدون دوربین یا بیومتریک','Continue without camera or biometrics'))+row(t('گزارش محرمانهٔ یک نگرانی','Report a concern in private'))+row(t('حقوق حریم خصوصی من','My privacy rights')),null,t('بازگشت','Back')]
+];
+let n='';
+if(view!=='desktop')X.forEach((x,i)=>{if(view!=='all'&&view!==x[0])return;
+ n+=`<figure><figcaption dir="ltr">${i+1}. ${x[1]}</figcaption><div class="phone"><div class="top"><span class="brand" dir="ltr">Wingo<b>Bingo</b></span><span>${t('تأیید هویت','Identity check')}</span></div><div class="bar"><i style="width:${x[2]}%"></i></div><div class="body">${x[3]}</div>${x[4]||x[5]?`<div class="foot">${x[4]?`<div class="btn${x[1]==='Device preparation'?' wait':''}">${x[4]}</div>`:''}${x[5]?`<div class="btn alt">${x[5]}</div>`:''}</div>`:''}</div></figure>`});
+if(view==='all'||view==='desktop'){const D=t('انجام شد','Done'),N=t('اکنون','Now'),W=t('بعدی','Next');
+ n+=`<div class="desk"><div class="main"><div class="cam"><span class="rec">${S.rec}</span>${S.officer}<div class="pip">${S.you}</div></div><div class="say">${t('لطفاً روی کارت ملی خود را نشان دهید.','Please show the front of your ID card.')}</div>${ctl}</div><div class="side"><span class="brand" dir="ltr">Wingo<b>Bingo</b></span><h2>${t('مراحل شما','Your steps')}</h2>${row(t('بررسی دستگاه','Device check'),D)}${row(t('انتخاب مدرک','Document type'),D)}${row(t('روی مدرک','Front of document'),N,1)}${row(t('پشت مدرک','Back of document'),W)}${row(t('بررسی چهره','Face check'),W)}${row(t('اظهارنامه','Declaration'),W)}<p>${t('شما با هوش مصنوعی صحبت می‌کنید. تصمیم نهایی با یک انسان است.','You are talking to an AI. A person makes the final decision.')}</p><div class="btn alt">${S.help}</div></div></div>`}
+document.getElementById('g').innerHTML=n;
+</script>
+</body>
+</html>

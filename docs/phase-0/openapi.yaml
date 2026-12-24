@@ -1,0 +1,801 @@
+openapi: 3.1.0
+info:
+  title: WingoBingo KYC API
+  version: 1.0.0-draft.1
+  description: Phase 0 draft for approval. Nothing is implemented.
+servers:
+  - url: https://api.kyc.wingobingo.tv/v1
+security:
+  - signedRequest: []
+tags:
+  - name: Cases
+  - name: Sessions
+  - name: External users
+  - name: Rules
+  - name: Evidence
+  - name: Recordings
+  - name: AI configuration
+  - name: Audit
+  - name: User
+  - name: Agent
+  - name: Keys
+
+paths:
+  /verification-cases:
+    post:
+      tags: [Cases]
+      operationId: createCase
+      summary: Create a case or return the open one
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateCase' } } }
+      responses:
+        '200': { description: The user's existing open case, content: { application/json: { schema: { $ref: '#/components/schemas/Case' } } } }
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Case' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+    get:
+      tags: [Cases]
+      operationId: listCases
+      summary: List cases
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/CaseStatus' } }
+        - { name: updated_since, in: query, schema: { type: string, format: date-time } }
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200': { description: Page of cases, content: { application/json: { schema: { $ref: '#/components/schemas/CasePage' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /verification-cases/{caseId}:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    get:
+      tags: [Cases]
+      operationId: getCase
+      summary: Get a case
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      responses:
+        '200': { description: Case, content: { application/json: { schema: { $ref: '#/components/schemas/Case' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /verification-cases/{caseId}/status:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    get:
+      tags: [Cases]
+      operationId: getCaseStatus
+      summary: Get case status
+      responses:
+        '200': { description: Status only, content: { application/json: { schema: { $ref: '#/components/schemas/StatusView' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /verification-cases/{caseId}/report:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    get:
+      tags: [Cases]
+      operationId: getReport
+      summary: Get the latest report
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Latest report version, content: { application/json: { schema: { $ref: '#/components/schemas/Report' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /verification-cases/{caseId}/approve:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    post:
+      tags: [Cases]
+      operationId: approveCase
+      summary: Approve a case
+      description: Human reviewers only. No tenant or agent credential is accepted.
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Decision' }
+      responses: { '200': { $ref: '#/components/responses/Case' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /verification-cases/{caseId}/reject:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    post:
+      tags: [Cases]
+      operationId: rejectCase
+      summary: Reject a case
+      description: Human reviewers only.
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Decision' }
+      responses: { '200': { $ref: '#/components/responses/Case' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /verification-cases/{caseId}/resubmission:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    post:
+      tags: [Cases]
+      operationId: requestResubmission
+      summary: Ask the user to repeat steps
+      security: [{ adminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version, steps]
+              properties:
+                expected_version: { type: integer }
+                steps:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [type, reason_code]
+                    properties:
+                      type: { $ref: '#/components/schemas/StepType' }
+                      reason_code: { type: string }
+      responses: { '200': { $ref: '#/components/responses/Case' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /verification-cases/{caseId}/cancel:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    post:
+      tags: [Cases]
+      operationId: cancelCase
+      summary: Cancel a case
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { $ref: '#/components/requestBodies/Decision' }
+      responses: { '200': { $ref: '#/components/responses/Case' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /verification-cases/{caseId}/extend:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    post:
+      tags: [Cases]
+      operationId: extendCase
+      summary: Extend the deadline
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version, due_at]
+              properties:
+                expected_version: { type: integer }
+                due_at: { type: string, format: date-time }
+      responses: { '200': { $ref: '#/components/responses/Case' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+
+  /verification-sessions:
+    post:
+      tags: [Sessions]
+      operationId: createSession
+      summary: Create a session and one-time grant
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [case_id, external_user_id, return_url]
+              properties:
+                case_id: { type: string }
+                external_user_id: { type: string }
+                return_url: { type: string, format: uri, description: Must match the tenant allow-list }
+                language: { $ref: '#/components/schemas/Language' }
+      responses:
+        '201':
+          description: One-time grant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, redirect_url, expires_at]
+                properties:
+                  session_id: { type: string }
+                  redirect_url: { type: string, format: uri }
+                  expires_at: { type: string, format: date-time }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /verification-sessions/exchange-token:
+    post:
+      tags: [Sessions]
+      operationId: exchangeGrant
+      summary: Exchange a grant for a session cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [grant]
+              properties: { grant: { type: string, minLength: 43 } }
+      responses:
+        '204': { description: Session cookie set }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /verification-sessions/{sessionId}:
+    parameters: [{ $ref: '#/components/parameters/SessionId' }]
+    get:
+      tags: [Sessions]
+      operationId: getSession
+      summary: Get a session
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      responses: { '200': { $ref: '#/components/responses/Session' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /verification-sessions/{sessionId}/resume:
+    parameters: [{ $ref: '#/components/parameters/SessionId' }]
+    post:
+      tags: [Sessions]
+      operationId: resumeSession
+      summary: Resume a session
+      security: [{ userSession: [] }]
+      responses: { '200': { $ref: '#/components/responses/Session' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /verification-sessions/{sessionId}/revoke:
+    parameters: [{ $ref: '#/components/parameters/SessionId' }]
+    post:
+      tags: [Sessions]
+      operationId: revokeSession
+      summary: Revoke a session
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses: { '200': { $ref: '#/components/responses/Session' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+
+  /external-users/{externalUserId}/verification-status:
+    parameters: [{ $ref: '#/components/parameters/ExternalUserId' }]
+    get:
+      tags: [External users]
+      operationId: getUserStatus
+      summary: Get a user's verification status
+      responses:
+        '200':
+          description: What the platform needs at login
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [external_user_id, verified, required]
+                properties:
+                  external_user_id: { type: string }
+                  verified: { type: boolean }
+                  required: { type: boolean }
+                  restriction_level: { $ref: '#/components/schemas/RestrictionLevel' }
+                  active_case: { oneOf: [{ $ref: '#/components/schemas/StatusView' }, { type: 'null' }] }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /external-users/{externalUserId}/active-verification-case:
+    parameters: [{ $ref: '#/components/parameters/ExternalUserId' }]
+    get:
+      tags: [External users]
+      operationId: getActiveCase
+      summary: Get a user's open case
+      responses: { '200': { $ref: '#/components/responses/Case' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+
+  /risk-events:
+    post:
+      tags: [Rules]
+      operationId: sendRiskEvent
+      summary: Send a risk event
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [source_event_id, external_user_id, type, occurred_at]
+              properties:
+                source_event_id: { type: string }
+                external_user_id: { type: string }
+                type: { type: string, examples: [CUMULATIVE_THRESHOLD, WITHDRAWAL_REQUESTED, MANUAL_FLAG] }
+                occurred_at: { type: string, format: date-time }
+                attributes: { type: object, additionalProperties: { type: [string, number, boolean] } }
+      responses:
+        '202': { description: Accepted; it can start a check but never proves fraud }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /rules:
+    get:
+      tags: [Rules]
+      operationId: listRules
+      summary: List rules
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Rules, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Rule' } } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Rules]
+      operationId: createRule
+      summary: Create a rule
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Rule' }
+      responses: { '201': { $ref: '#/components/responses/Rule' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /rules/{ruleId}:
+    parameters: [{ name: ruleId, in: path, required: true, schema: { type: string } }]
+    patch:
+      tags: [Rules]
+      operationId: updateRule
+      summary: Save a new rule version
+      description: Saves a new version.
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/Rule' }
+      responses: { '200': { $ref: '#/components/responses/Rule' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /rules/{ruleId}/test:
+    parameters: [{ name: ruleId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [Rules]
+      operationId: testRule
+      summary: Dry-run a rule
+      description: Dry run. Creates nothing.
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        '200': { description: Match result with the conditions that matched, content: { application/json: { schema: { type: object } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /verification-cases/{caseId}/evidence:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    get:
+      tags: [Evidence]
+      operationId: listEvidence
+      summary: List evidence metadata
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Metadata only, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Evidence' } } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /evidence/{evidenceId}/access-token:
+    parameters: [{ name: evidenceId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [Evidence]
+      operationId: openEvidence
+      summary: Get short-lived evidence access
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/AccessReason' }
+      responses: { '201': { $ref: '#/components/responses/SignedAccess' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+
+  /verification-cases/{caseId}/recordings:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    get:
+      tags: [Recordings]
+      operationId: listRecordings
+      summary: List recordings
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Recordings, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Recording' } } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /recordings/{recordingId}/metadata:
+    parameters: [{ $ref: '#/components/parameters/RecordingId' }]
+    get:
+      tags: [Recordings]
+      operationId: getRecording
+      summary: Get recording metadata
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Metadata, content: { application/json: { schema: { $ref: '#/components/schemas/Recording' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /recordings/{recordingId}/access-token:
+    parameters: [{ $ref: '#/components/parameters/RecordingId' }]
+    post:
+      tags: [Recordings]
+      operationId: openRecording
+      summary: Get short-lived recording access
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/AccessReason' }
+      responses: { '201': { $ref: '#/components/responses/SignedAccess' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /recordings/{recordingId}/transcript:
+    parameters: [{ $ref: '#/components/parameters/RecordingId' }]
+    get:
+      tags: [Recordings]
+      operationId: getTranscript
+      summary: Get a transcript
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Timed segments, content: { application/json: { schema: { type: object } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /ai-officers:
+    get:
+      tags: [AI configuration]
+      operationId: listOfficers
+      summary: List AI officers
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Officers, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Officer' } } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [AI configuration]
+      operationId: createOfficer
+      summary: Create an AI officer
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Officer' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Officer' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /ai-officers/{officerId}:
+    parameters: [{ name: officerId, in: path, required: true, schema: { type: string } }]
+    patch:
+      tags: [AI configuration]
+      operationId: updateOfficer
+      summary: Update an AI officer
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Officer' } } } }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Officer' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /ai-providers:
+    get:
+      tags: [AI configuration]
+      operationId: listProviders
+      summary: List providers
+      security: [{ adminSession: [] }]
+      responses:
+        '200': { description: Providers without secrets, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Provider' } } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /ai-providers/{providerId}:
+    parameters: [{ name: providerId, in: path, required: true, schema: { type: string } }]
+    patch:
+      tags: [AI configuration]
+      operationId: updateProvider
+      summary: Update a provider
+      description: Needs a fresh MFA check. Audited.
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Provider' } } } }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Provider' } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /verification-cases/{caseId}/audit-events:
+    parameters: [{ $ref: '#/components/parameters/CaseId' }]
+    get:
+      tags: [Audit]
+      operationId: listAuditEvents
+      summary: List audit events
+      security: [{ adminSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Cursor' }]
+      responses:
+        '200': { description: Audit events, content: { application/json: { schema: { type: object } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /me/verification:
+    get:
+      tags: [User]
+      operationId: getMyVerification
+      summary: Get my current step
+      security: [{ userSession: [] }]
+      responses:
+        '200': { description: Current step and allowed actions, content: { application/json: { schema: { type: object } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /me/consents:
+    post:
+      tags: [User]
+      operationId: giveConsent
+      summary: Record consent
+      security: [{ userSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, text_version, accepted]
+              properties:
+                kind: { type: string, enum: [PRIVACY, BIOMETRIC, RECORDING] }
+                text_version: { type: string }
+                accepted: { type: boolean }
+      responses: { '204': { description: Recorded }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /me/steps/{stepId}/uploads:
+    parameters: [{ $ref: '#/components/parameters/StepId' }]
+    post:
+      tags: [User]
+      operationId: createUpload
+      summary: Get a signed upload URL
+      security: [{ userSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content_type, size_bytes, sha256]
+              properties:
+                content_type: { type: string, enum: [image/jpeg, image/png, image/webp, video/mp4, video/webm] }
+                size_bytes: { type: integer, minimum: 1 }
+                sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses: { '201': { $ref: '#/components/responses/SignedAccess' }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /me/steps/{stepId}/complete:
+    parameters: [{ $ref: '#/components/parameters/StepId' }]
+    post:
+      tags: [User]
+      operationId: completeStepCapture
+      summary: Report a finished upload
+      security: [{ userSession: [] }]
+      responses: { '202': { description: Being checked; not a pass }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /me/steps/{stepId}/challenges:
+    parameters: [{ $ref: '#/components/parameters/StepId' }]
+    post:
+      tags: [User]
+      operationId: nextChallenge
+      summary: Get the next liveness challenge
+      security: [{ userSession: [] }]
+      responses:
+        '201':
+          description: Server-made challenge
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge_id, action, expires_at]
+                properties:
+                  challenge_id: { type: string }
+                  action: { type: string, enum: [TURN_LEFT, TURN_RIGHT, LOOK_UP, BLINK, FOLLOW_TARGET] }
+                  expires_at: { type: string, format: date-time }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /me/room-token:
+    post:
+      tags: [User]
+      operationId: joinRoom
+      summary: Get a room token
+      security: [{ userSession: [] }]
+      responses:
+        '201':
+          description: Room access
+          content: { application/json: { schema: { type: object, required: [url, token], properties: { url: { type: string }, token: { type: string } } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /me/support-requests:
+    post:
+      tags: [User]
+      operationId: requestSupport
+      summary: Ask for support
+      security: [{ userSession: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [kind], properties: { kind: { type: string, enum: [HELP, HUMAN_ALTERNATIVE, PRIVATE_CONCERN] } } } } }
+      responses: { '202': { description: Received }, 4XX: { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /agent/tools/{tool}:
+    parameters:
+      - name: tool
+        in: path
+        required: true
+        schema: { type: string, enum: [get_current_step, explain_step, start_capture, request_retry, start_liveness_challenge, show_declaration, request_human_support, pause_session] }
+    post:
+      tags: [Agent]
+      operationId: callTool
+      summary: Call one scoped tool
+      security: [{ agentToken: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        '200': { description: Tool result, content: { application/json: { schema: { type: object } } } }
+        4XX: { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /keys:
+    get:
+      tags: [Keys]
+      operationId: listPublicKeys
+      summary: List webhook public keys
+      security: []
+      responses:
+        '200':
+          description: Public keys that verify webhooks
+          content: { application/json: { schema: { type: array, items: { type: object, required: [key_id, public_key], properties: { key_id: { type: string }, public_key: { type: string } } } } } }
+
+components:
+  securitySchemes:
+    signedRequest: { type: apiKey, in: header, name: X-WB-Signature, description: 'Ed25519, with X-WB-Key-Id, X-WB-Timestamp and X-WB-Nonce' }
+    adminSession: { type: apiKey, in: cookie, name: __Host-kyc_admin }
+    userSession: { type: apiKey, in: cookie, name: __Host-kyc_session }
+    agentToken: { type: http, scheme: bearer }
+  parameters:
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: false, description: Required for signed tenant requests, schema: { type: string, minLength: 16, maxLength: 64 } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+    Cursor: { name: cursor, in: query, schema: { type: string } }
+    CaseId: { name: caseId, in: path, required: true, schema: { type: string } }
+    SessionId: { name: sessionId, in: path, required: true, schema: { type: string } }
+    StepId: { name: stepId, in: path, required: true, schema: { type: string } }
+    RecordingId: { name: recordingId, in: path, required: true, schema: { type: string } }
+    ExternalUserId: { name: externalUserId, in: path, required: true, schema: { type: string } }
+  requestBodies:
+    Decision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expected_version, reason_code]
+            properties:
+              expected_version: { type: integer }
+              reason_code: { type: string }
+              note: { type: string, maxLength: 4000, description: Internal; never shown to the user }
+    Rule: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Rule' } } } }
+    AccessReason:
+      required: true
+      content: { application/json: { schema: { type: object, additionalProperties: false, required: [reason], properties: { reason: { type: string, minLength: 5 } } } } }
+  responses:
+    Error: { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Case: { description: Case, content: { application/json: { schema: { $ref: '#/components/schemas/Case' } } } }
+    Session: { description: Session, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+    Rule: { description: Rule, content: { application/json: { schema: { $ref: '#/components/schemas/Rule' } } } }
+    SignedAccess:
+      description: Short-lived signed URL
+      content: { application/json: { schema: { type: object, required: [url, expires_at], properties: { url: { type: string, format: uri }, expires_at: { type: string, format: date-time } } } } }
+  schemas:
+    Language: { type: string, enum: [fa-IR, ar, en] }
+    CaseStatus:
+      type: string
+      enum: [REQUIRED, INVITED, IN_PROGRESS, SUBMITTED, PROCESSING, UNDER_REVIEW, RESUBMISSION_REQUIRED, APPROVED, REJECTED, EXPIRED, CANCELLED, TECHNICAL_ERROR]
+    StepType:
+      type: string
+      enum: [WELCOME, DEVICE_CHECK, DOCUMENT_SELECTION, DOCUMENT_FRONT, DOCUMENT_BACK, DOCUMENT_ANALYSIS, ACTIVE_LIVENESS, PASSIVE_LIVENESS, FACE_MATCHING, VIDEO_DECLARATION, EVIDENCE_VALIDATION]
+    StepStatus: { type: string, enum: [PENDING, ACTIVE, CAPTURED, CHECKING, PASSED, RETRY, NEEDS_REVIEW, NOT_APPLICABLE] }
+    RestrictionLevel: { type: string, enum: [NONE, NOTIFY_ONLY, WITHDRAWAL_BLOCKED, FINANCIAL_BLOCKED, GAMEPLAY_BLOCKED, RESTRICTED_ACCESS] }
+    CreateCase:
+      type: object
+      additionalProperties: false
+      required: [external_user_id, reason_code, workflow_id, language]
+      properties:
+        external_user_id: { type: string, maxLength: 128 }
+        reason_code: { type: string }
+        workflow_id: { type: string }
+        language: { $ref: '#/components/schemas/Language' }
+        call_mode: { type: string, enum: [video, voice, guided], default: guided }
+        ai_officer_id: { type: string }
+        required_steps: { type: array, items: { $ref: '#/components/schemas/StepType' }, description: 'Can add steps, never remove a mandatory one' }
+        recording_policy_id: { type: string }
+        due_at: { type: string, format: date-time }
+        notification_policy:
+          type: object
+          additionalProperties: false
+          properties: { send_email: { type: boolean }, send_in_app_notification: { type: boolean } }
+        external_account_policy:
+          type: object
+          additionalProperties: false
+          properties:
+            mandatory_verification: { type: boolean }
+            redirect_after_login: { type: boolean }
+            restriction_level: { $ref: '#/components/schemas/RestrictionLevel' }
+    StatusView:
+      type: object
+      required: [case_id, status, case_version, updated_at]
+      properties:
+        case_id: { type: string }
+        status: { $ref: '#/components/schemas/CaseStatus' }
+        case_version: { type: integer }
+        updated_at: { type: string, format: date-time }
+    Case:
+      allOf:
+        - { $ref: '#/components/schemas/StatusView' }
+        - type: object
+          required: [external_user_id, workflow_id, steps, created_at]
+          properties:
+            external_user_id: { type: string }
+            reason_code: { type: string }
+            workflow_id: { type: string }
+            workflow_version: { type: integer }
+            language: { $ref: '#/components/schemas/Language' }
+            due_at: { type: [string, 'null'], format: date-time }
+            created_at: { type: string, format: date-time }
+            steps:
+              type: array
+              items:
+                type: object
+                required: [id, type, status]
+                properties:
+                  id: { type: string }
+                  type: { $ref: '#/components/schemas/StepType' }
+                  status: { $ref: '#/components/schemas/StepStatus' }
+                  attempts: { type: integer }
+    CasePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Case' } }
+        next_cursor: { type: [string, 'null'] }
+    Session:
+      type: object
+      required: [id, case_id, status]
+      properties:
+        id: { type: string }
+        case_id: { type: string }
+        status: { type: string, enum: [CREATED, ACTIVE, DISCONNECTED, ENDED, EXPIRED, REVOKED] }
+        expires_at: { type: string, format: date-time }
+    Evidence:
+      type: object
+      required: [id, kind, sha256, version, created_at]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [DOCUMENT_FRONT, DOCUMENT_BACK, DOCUMENT_PORTRAIT, SELFIE, LIVENESS, DECLARATION] }
+        sha256: { type: string }
+        version: { type: integer }
+        superseded: { type: boolean }
+        created_at: { type: string, format: date-time }
+    Recording:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [WAITING_CONSENT, STARTING, RECORDING, FINALIZING, COMPLETED, FAILED, DELETED] }
+        duration_seconds: { type: [number, 'null'] }
+        sha256: { type: [string, 'null'] }
+    Report:
+      type: object
+      required: [version, statements]
+      properties:
+        version: { type: integer }
+        statements:
+          type: array
+          items:
+            type: object
+            required: [text, evidence_ids]
+            properties:
+              text: { type: string }
+              evidence_ids: { type: array, minItems: 1, items: { type: string }, description: A statement without evidence is refused }
+    Rule:
+      type: object
+      required: [name, enabled, condition, actions]
+      properties:
+        id: { type: string, readOnly: true }
+        version: { type: integer, readOnly: true }
+        name: { type: string }
+        enabled: { type: boolean }
+        priority: { type: integer }
+        cooldown_seconds: { type: integer }
+        condition: { $ref: '#/components/schemas/Condition' }
+        actions: { type: array, items: { type: string, enum: [CREATE_CASE, NOTIFY_USER, REQUEST_RESTRICTION, REQUIRE_AFTER_LOGIN, OPEN_INVESTIGATION] } }
+    Condition:
+      oneOf:
+        - { type: object, additionalProperties: false, required: [all], properties: { all: { type: array, items: { $ref: '#/components/schemas/Condition' } } } }
+        - { type: object, additionalProperties: false, required: [any], properties: { any: { type: array, items: { $ref: '#/components/schemas/Condition' } } } }
+        - type: object
+          additionalProperties: false
+          required: [field, op, value]
+          properties:
+            field: { type: string }
+            op: { type: string, enum: [eq, ne, gt, gte, lt, lte, in] }
+            value: {}
+    Officer:
+      type: object
+      required: [name, language]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string }
+        language: { $ref: '#/components/schemas/Language' }
+        voice_id: { type: string }
+        avatar_id: { type: string }
+        enabled: { type: boolean }
+    Provider:
+      type: object
+      required: [kind, name]
+      properties:
+        id: { type: string, readOnly: true }
+        kind: { type: string, enum: [LLM, TTS, STT, AVATAR, LIVENESS, FACE_MATCH, DOCUMENT, STORAGE] }
+        name: { type: string }
+        model: { type: string }
+        enabled: { type: boolean }
+        secret_last4: { type: string, readOnly: true }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            request_id: { type: string }
+            details: { type: array, items: { type: object } }
