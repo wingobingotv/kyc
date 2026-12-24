@@ -6,6 +6,7 @@ import type { Engines, SpeechToText } from "../adapters/engines.js";
 import type { Mailer } from "../adapters/mailer.js";
 import type { CallRooms } from "../adapters/rooms.js";
 import type { ObjectStorage } from "../adapters/storage.js";
+import type { Writer } from "../adapters/writer.js";
 import type { WebhookSender } from "../adapters/webhookSender.js";
 
 export type Tx = Prisma.TransactionClient;
@@ -23,6 +24,8 @@ export interface App {
   engines: Engines;
   /** Null where a service is not set up. The platform's settings say which one listens to declarations. */
   speech: { own: SpeechToText | null; elevenLabs: ((keepNothing: boolean) => SpeechToText) | null };
+  /** Null: reports hold findings only. */
+  writer: Writer | null;
   log: Logger;
   now: () => Date;
 }

@@ -63,7 +63,7 @@ function Player({ recording, lines, timeline, describe, onLost }: { recording: R
     const end = recording.ended_at ? Date.parse(recording.ended_at) : Infinity;
     const during = timeline.filter((e) => Date.parse(e.at) >= Date.parse(recording.started_at) && Date.parse(e.at) <= end && !e.type.startsWith("call."));
     return [
-      ...lines.map((l, i) => ({ key: `l${i}`, at: Date.parse(l.started_at) - origin, who: t(l.speaker === "user" ? "recordings.user" : "recordings.officer"), text: l.text, said: true, sure: l.confidence })),
+      ...lines.map((l) => ({ key: l.id, at: Date.parse(l.started_at) - origin, who: t(l.speaker === "user" ? "recordings.user" : "recordings.officer"), text: l.text, said: true, sure: l.confidence })),
       ...during.map((e, i) => ({ key: `e${i}`, at: Date.parse(e.at) - origin, who: "", text: describe(e), said: false, sure: null })),
     ].sort((a, b) => a.at - b.at);
   }, [describe, line, lines, recording, t, timeline]);
@@ -136,7 +136,7 @@ function Player({ recording, lines, timeline, describe, onLost }: { recording: R
       {moments.length ? (
         <ol aria-label={t("recordings.transcript")} className="grid max-h-96 gap-1 overflow-y-auto">
           {moments.map((m) => (
-            <li key={m.key}>
+            <li key={m.key} id={m.said ? m.key : undefined} tabIndex={m.said ? -1 : undefined} className="rounded-lg focus:outline-2 focus:outline-main">
               <button type="button" disabled={!line.length} aria-current={m.key === current || undefined} onClick={() => seek(m.at)} className={`grid w-full grid-cols-[auto_1fr] items-baseline gap-3 rounded-lg px-3 py-2 text-start enabled:cursor-pointer enabled:hover:bg-card ${m.key === current ? "bg-card ring-1 ring-main" : ""}`}>
                 <Code>{clock(m.at)}</Code>
                 {m.said

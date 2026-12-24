@@ -63,7 +63,7 @@ export function Files({ items }: { items: EvidenceItem[] }): ReactNode {
         </ul>
       ) : null}
       <DataTable
-        caption={t("files")} rows={items} rowKey={(i) => i.id} empty={t("files.empty")}
+        caption={t("files")} rows={items} rowKey={(i) => i.id} rowId={(i) => i.id} empty={t("files.empty")}
         columns={[
           { key: "kind", header: t("files"), nowrap: true, cell: name },
           { key: "version", header: t("files.version"), align: "end", cell: (i) => number(i.version) },

@@ -2,8 +2,10 @@ import { writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { bootstrap } from "./bootstrap.js";
 import { endStaleCalls, followRecordings } from "./services/calls.js";
+import { watchBudgets } from "./services/costs.js";
+import { checkProviders } from "./services/providers.js";
 import { deleteExpiredRecordings, saveRecordings, sweepPlainFiles } from "./services/recordings.js";
-import { checkDeclarations, cleanUp, deleteExpiredEvidence, deliverWebhooks, expireCases, processCases, queueReminders, sendNotifications } from "./services/worker.js";
+import { checkDeclarations, cleanUp, deleteExpiredEvidence, deliverWebhooks, expireCases, makeReports, processCases, queueReminders, sendNotifications, writeReportTexts } from "./services/worker.js";
 
 const app = bootstrap("kyc-worker");
 let running = true;
@@ -26,10 +28,11 @@ async function beside(name: string, task: () => Promise<unknown>): Promise<void>
     await sleep(2000);
   }
 }
-const others = [beside("declarations", () => checkDeclarations(app)), beside("recorders", () => followRecordings(app)), beside("recordings", () => saveRecordings(app))];
+const others = [beside("declarations", () => checkDeclarations(app)), beside("recorders", () => followRecordings(app)), beside("recordings", () => saveRecordings(app)), beside("providers", () => checkProviders(app)), beside("report texts", () => writeReportTexts(app))];
 let lastSlow = 0;
 while (running) {
   await attempt("process", () => processCases(app));
+  await attempt("reports", () => makeReports(app));
   await attempt("mail", () => sendNotifications(app));
   await attempt("webhooks", () => deliverWebhooks(app));
   if (Date.now() - lastSlow > 60_000) {
@@ -41,6 +44,7 @@ while (running) {
     await attempt("plain recordings", () => sweepPlainFiles(app));
     await attempt("cleanup", () => cleanUp(app));
     await attempt("calls", () => endStaleCalls(app));
+    await attempt("budgets", () => watchBudgets(app));
   }
   // Read by the container health check: a worker that hangs stops touching this file.
   writeFileSync("/tmp/worker-alive", String(Date.now()));

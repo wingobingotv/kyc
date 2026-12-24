@@ -37,10 +37,17 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
     <div className="mx-auto grid max-w-7xl gap-6 p-4 lg:p-6">
       <header className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-line bg-card px-4 py-3">
         <p className="font-bold">{t("app")} · <bdi>{me.platform}</bdi></p>
-        <nav aria-label={t("nav")} className="flex gap-1">
+        <nav aria-label={t("nav")} className="flex flex-wrap gap-1">
           {link("/", t("nav.cases"), path === "/" || path.startsWith("/cases"))}
+          {link("/overview", t("nav.overview"), path === "/overview")}
+          {me.may.operate ? link("/signals", t("nav.signals"), path === "/signals") : null}
+          {me.may.operate ? link("/rules", t("nav.rules"), path === "/rules") : null}
           {me.may.operate ? link("/deliveries", t("nav.deliveries"), path === "/deliveries") : null}
-          {me.may.settings ? link("/settings", t("nav.settings"), path === "/settings") : null}
+          {me.may.settings ? link("/officers", t("officers.title"), path === "/officers") : null}
+          {me.may.settings ? link("/costs", t("costs.title"), path === "/costs") : null}
+          {me.may.settings ? link("/staff", t("staff.title"), path === "/staff") : null}
+          {me.may.audit ? link("/audit", t("auditLog.title"), path === "/audit") : null}
+          {me.may.settings ? link("/settings", t("nav.settings"), path.startsWith("/settings")) : null}
         </nav>
         <div className="ms-auto flex flex-wrap items-center gap-3">
           <p className="text-sm"><bdi>{me.name}</bdi> <span className="text-soft">({code("role", me.role)})</span></p>

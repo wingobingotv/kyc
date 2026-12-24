@@ -17,6 +17,7 @@ An independent identity check that any platform can use through a signed API. A 
 | `docs/phase-3.md` | The same for Phase 3, the video calls |
 | `docs/phase-4.md` | The same for Phase 4, the recordings |
 | `docs/phase-5.md` | The same for Phase 5, documents, faces and declarations |
+| `docs/phase-6.md` | The same for Phase 6, rules, reports, services, costs and staff |
 | `docs/phase-0/` | Research, architecture, threat model and roadmap, as approved |
 
 ## Checks
@@ -127,7 +128,7 @@ A new `.env` has it switched on already; then go to step 3.
    ```bash
    docker compose exec api node dist/cli.js admin:create --slug simulator --email admin@example.com --name "Your name" --role TENANT_ADMIN
    ```
-   On the reviewers' site it sees the page **Declaration and speech**. There: whether the declaration is required, for the platform and for each workflow; the longest recording; the sentence in four languages; who turns speech into text. For a single case, a senior reviewer or an administrator uses **Require the declaration** or **Drop the declaration** in the case.
+   On the reviewers' site it sees **Settings**, with the page **Declaration and speech**. There: whether the declaration is required, for the platform and for each workflow; the longest recording; the sentence in four languages; who turns speech into text. For a single case, a senior reviewer or an administrator uses **Require the declaration** or **Drop the declaration** in the case.
 
 5. **Try it,** with your own document, on a phone. On the test platform enter a *new* user id, press **Require verification**, then **Log in**.
    1. Photograph the document. The photo is taken by itself when the picture is good. Under **Check your details** the fields are filled in. Compare them.
@@ -154,7 +155,7 @@ At first our own server does, and no outside company hears the name or the code.
 
 1. Have the written permission for exactly this use. Check in the contract how long speech is kept, where it is processed, and whether the law of the users' countries allows it.
 2. Set `ELEVEN_API_KEY` in `.env`, then `docker compose up -d`.
-3. On the page **Declaration and speech** choose ElevenLabs, and write down where the permission is filed. Without that it cannot be saved.
+3. Under **Settings**, **Declaration and speech**, choose ElevenLabs, and write down where the permission is filed. Without that it cannot be saved.
 
 **Ask ElevenLabs to keep nothing** works only with an enterprise contract. Without one ElevenLabs refuses, and people check the declarations. Users are told before they agree. For someone who saw the earlier text, our own server keeps listening.
 
@@ -244,7 +245,9 @@ You need a key for Azure Speech (resource type *Speech service*; the region is t
 
 **Off again:** `tenant:calls --slug … --modes guided` for one platform, at once. For everything: empty `LIVEKIT_PUBLIC_URL`, take `calls` out of `COMPOSE_PROFILES`, then `docker compose --profile calls rm -sf rtc officer && docker compose up -d`.
 
-**Voices** are in `apps/agent/kyc_officer/voices.toml`, one for each language and provider.
+**Voices** are in `apps/agent/kyc_officer/voices.toml`, one for each language and provider. A platform can choose others under **AI assistants**.
+
+**The same settings on a page:** a platform administrator finds kinds of calls, their limits and recording under **Settings**, **Calls and recording**. The commands in this file and the page change the same values.
 
 ## Video calls
 
@@ -371,6 +374,49 @@ A platform can leave out a single case with `record_calls: false`.
 ```bash
 docker compose --profile recording rm -sf egress redis recordings-folder && docker compose up -d
 ```
+
+## Administration
+
+On the reviewers' site. What a person sees depends on the role:
+
+| Page | What for | Who |
+|---|---|---|
+| **Overview**, **Cases** | Numbers, filters, taking, assigning and escalating a case, the report | All roles. Personal data only for reviewers and compliance |
+| **Signals** | What rules did, and what waits for a person | Senior reviewer, administrator |
+| **Rules** | When a signal asks for a verification or a look by a person | Senior reviewer reads and tries, administrator changes |
+| **AI assistants** | Name, voice, face, languages and procedures of each | Administrator |
+| **Costs** | Use, prices, budget | Administrator. The costs of one case also for a senior reviewer |
+| **Staff** | Who may sign in, and as what | Administrator |
+| **Audit log** | Who did what, and whether the log was changed | Senior reviewer, compliance |
+| **Settings** | Declaration and speech, calls and recording, services, reports | Administrator |
+
+**Keys stay in `.env`.** The pages show only whether a service is set up and answers. After a new key: `docker compose up -d`, then **Test** under **Settings**, **Services**. Everything else on these pages counts without a restart: for calls from the next call on.
+
+**Costs** are our own count, multiplied by the prices that you enter from your contracts. Without a price the page says **Price missing**, never zero. At 80% and 100% of the monthly budget the administrators get an e-mail (needs `SMTP_URL`). Calls are never stopped.
+
+**Rules.** The platform sends what has happened to `POST /v1/risk-events` (see `docs/openapi.yaml`). A new rule should first be on **Only watch**. No rule can reject anyone, and nobody gets a second open case.
+
+## Reports
+
+Every case that reaches a reviewer has a report. The findings need no language model: they are made from what is stored, and each leads to its evidence. The platform gets the webhook `report.generated` with a `report_id`, without content.
+
+A language model can add up to twelve sentences. Sentences without evidence, about feelings, honesty or the decision, or with long numbers are dropped, and the report says how many.
+
+**With a model on your own server.** It may read transcripts. **No model has been measured for this yet,** so read the first reports beside their recordings.
+
+1. Run any server with OpenAI's interface that supports JSON schemas, such as llama.cpp, where only this server can reach it. The `worker` container must be able to reach it.
+2. In `.env`:
+   ```
+   WRITER_URL=http://the-address:8080/v1
+   WRITER_MODEL=name-of-the-model
+   WRITER_API_KEY=
+   WRITER_OUTSIDE=false
+   ```
+3. `docker compose up -d`, then choose **A language model on our own server** under **Settings**, **Reports**.
+
+**With another company.** It gets only coded findings: no name, no document number, no transcript. Set its address, model and key, and `WRITER_OUTSIDE=true`. Then choose **Another company** and write down where the permission is filed.
+
+If the model fails, the report says so and its findings are complete.
 
 ## Connecting a real platform
 

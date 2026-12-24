@@ -8,6 +8,7 @@ import { callSettings, definitionOf, loadCase, lockCase, transition, type FullCa
 import { listensOutside, speechSettings } from "./declarations.js";
 import { addEvidence, checkImage, dropObject, storeObject } from "./evidence.js";
 import { recordingMissing, recordingOffer, recordingSettings } from "./recordings.js";
+import { enginesFor } from "./providers.js";
 import { audit, ENGINE, timeline } from "./records.js";
 import { activateNext } from "./sessions.js";
 
@@ -113,7 +114,7 @@ export async function submitImage(app: App, user: UserContext, stepId: string, d
   if (!kind || before.status !== "IN_PROGRESS" || currentUserStep(before.steps)?.id !== stepId) throw new ApiError(409, "STEP_NOT_ACTIVE", "This is not the current step.");
 
   const { contentType, problem: seen } = await checkImage(data);
-  const examined = seen ? undefined : await orNull(app, target.type, examine(app, target.type, data, doc));
+  const examined = seen ? undefined : await orNull(app, target.type, examine(app, user.tenant.id, target.type, data, doc));
   const problem = seen ?? examined?.outcome.problem ?? null;
   const usable = !problem || afterFailedTry(target.attempts + 1, target.maxAttempts) === "NEEDS_REVIEW";
   const stored = usable ? await storeObject(app, user.tenant, before.id, kind, data) : null;
@@ -139,9 +140,10 @@ export async function submitImage(app: App, user: UserContext, stepId: string, d
   return { accepted: usable, problem: usable ? null : problem };
 }
 
-async function examine(app: App, stepType: string, data: Buffer, doc: IdentityDocument | null): Promise<DocumentReading> {
-  if (stepType === "PASSIVE_LIVENESS") return { outcome: await app.engines.genuineness.genuine(data), fields: [] };
-  return app.engines.documents.read(data, { country: doc?.country ?? "", kind: doc?.type ?? "", side: stepType === "DOCUMENT_BACK" ? "back" : "front" }, app.now());
+async function examine(app: App, tenantId: string, stepType: string, data: Buffer, doc: IdentityDocument | null): Promise<DocumentReading> {
+  const engines = await enginesFor(app, tenantId);
+  if (stepType === "PASSIVE_LIVENESS") return { outcome: await engines.genuineness.genuine(data), fields: [] };
+  return engines.documents.read(data, { country: doc?.country ?? "", kind: doc?.type ?? "", side: stepType === "DOCUMENT_BACK" ? "back" : "front" }, app.now());
 }
 
 async function keepReading(app: App, tx: Tx, tenant: Tenant, caseId: string, evidenceId: string, fields: ReadField[]): Promise<void> {

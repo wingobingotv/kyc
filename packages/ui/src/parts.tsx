@@ -85,8 +85,8 @@ export interface Column<T> {
   headerHidden?: boolean;
   cell: (row: T) => ReactNode;
 }
-/** Every list of records. On a narrow screen it scrolls sideways and keeps its headings. */
-export function DataTable<T>({ caption, columns, rows, rowKey, empty }: { caption: string; columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; empty: string }): ReactNode {
+/** Every list of records. On a narrow screen it scrolls sideways and keeps its headings. `rowId`: other parts of the page can lead to a row. */
+export function DataTable<T>({ caption, columns, rows, rowKey, rowId, empty }: { caption: string; columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; rowId?: (row: T) => string; empty: string }): ReactNode {
   if (rows.length === 0) return <p className="rounded-xl bg-raise px-4 py-3 text-soft">{empty}</p>;
   const align = (c: Column<T>): string => `${c.align === "end" ? "text-end" : "text-start"} ${c.nowrap ? "whitespace-nowrap" : ""}`;
   return (
@@ -96,7 +96,7 @@ export function DataTable<T>({ caption, columns, rows, rowKey, empty }: { captio
         <thead className="bg-raise text-soft">
           <tr>{columns.map((c) => <th key={c.key} scope="col" className={`px-3 py-2.5 font-semibold ${align(c)}`}>{c.headerHidden ? <span className="sr-only">{c.header}</span> : c.header}</th>)}</tr>
         </thead>
-        <tbody>{rows.map((row) => <tr key={rowKey(row)} className="border-t border-line">{columns.map((c) => <td key={c.key} className={`px-3 py-2.5 align-top ${align(c)}`}>{c.cell(row)}</td>)}</tr>)}</tbody>
+        <tbody>{rows.map((row) => <tr key={rowKey(row)} {...(rowId ? { id: rowId(row), tabIndex: -1 } : {})} className="border-t border-line focus:bg-raise focus:outline-2 focus:-outline-offset-2 focus:outline-main">{columns.map((c) => <td key={c.key} className={`px-3 py-2.5 align-top ${align(c)}`}>{c.cell(row)}</td>)}</tr>)}</tbody>
       </table>
     </div>
   );

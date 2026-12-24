@@ -4,6 +4,7 @@
   "RESUBMISSION": { "subject": "We need one more thing for your {{platform}} verification", "title": "Please repeat part of your verification", "body": "Part of what you sent could not be used. You only need to repeat that part. Everything else is saved.", "button": "Continue" },
   "APPROVED": { "subject": "Your {{platform}} account is verified", "title": "You are verified", "body": "Your identity has been verified. You do not need to do anything else.", "button": "Go to {{platform}}" },
   "REJECTED": { "subject": "About your {{platform}} verification", "title": "We could not verify your identity", "body": "A member of our team reviewed your case and could not verify your identity. If you think this is a mistake, contact support and ask for another person to review it.", "button": "Contact support" },
+  "budget": { "title": "{{platform}}: {{percent}}% of the monthly budget is used", "body": "The identity checks of {{platform}} have cost {{cost}} this month, out of a budget of {{budget}}. Nothing has been stopped: calls and checks go on.", "button": "Open the costs" },
   "deadline": "Please finish by {{date}}.",
   "safety": "You will be asked to sign in to {{platform}} first. We never ask for your password, card number or documents by email."
 }

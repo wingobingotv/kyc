@@ -51,6 +51,8 @@ export interface RouteSpec<B = unknown, Q = unknown> {
   binary?: number;
   /** A public route that signs someone in: only this application may call it, so nobody can be signed in to a stranger's case. */
   only?: "web" | "admin";
+  /** An officer may still call it for a few minutes after its call has ended. */
+  late?: boolean;
   handler: (ctx: Context<B, Q>) => Promise<Reply>;
 }
 
@@ -70,7 +72,7 @@ function checkOrigin(request: Request, origin: string): void {
   if (request.headers.origin !== origin || request.headers["x-kyc-csrf"] !== "1") throw new ApiError(403, "FORBIDDEN", "The request did not come from the application.");
 }
 
-async function identify(app: App, request: Request, access: Access[], raw: Buffer): Promise<Caller> {
+async function identify(app: App, request: Request, access: Access[], raw: Buffer, late: boolean): Promise<Caller> {
   const jar = cookies(request);
   if (access.includes("platform") && request.headers["x-wb-signature"]) return platformCaller(app, request, raw);
   if (access.includes("admin")) {
@@ -91,7 +93,7 @@ async function identify(app: App, request: Request, access: Access[], raw: Buffe
   }
   if (access.includes("officer")) {
     const token = /^Bearer ([\w-]{43})$/.exec(String(request.headers.authorization))?.[1];
-    const found = token ? await findOfficer(app, token) : null;
+    const found = token ? await findOfficer(app, token, late) : null;
     if (found) return { kind: "officer", ...found, actor: { type: "officer", id: null } };
   }
   if (access.includes("public")) return { kind: "public" };
@@ -176,7 +178,7 @@ export function register(app: App, server: Server, specs: RouteSpec[]): void {
         if (spec.access.includes("officer") && request.headers["x-real-ip"]) throw notFound();
         // All officers share one address, inside our own network. They are limited per call below.
         if (!spec.access.includes("officer")) limit(`ip:${request.info.remoteAddress}`, 600);
-        const caller = await identify(app, request, spec.access, raw);
+        const caller = await identify(app, request, spec.access, raw, spec.late ?? false);
         if (caller.kind === "public") {
           limit(`public:${spec.path}:${request.info.remoteAddress}`, 10);
           if (spec.only) checkOrigin(request, spec.only === "web" ? app.config.webOrigin : app.config.adminOrigin);

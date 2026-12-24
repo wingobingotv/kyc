@@ -98,7 +98,7 @@ export class World {
     w.app = {
       config: {
         production: false, host: "127.0.0.1", port: 0, databaseUrl: "", masterKey: randomBytes(32), signingKeyId: "kyc-1", signingKey: generateKeyPairSync("ed25519").privateKey,
-        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, faces: true, recordingsDir: null, smtpUrl: null, mailFrom: "", engine: null, elevenLabsKey: null,
+        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, faces: true, recordingsDir: null, writer: null, smtpUrl: null, mailFrom: "", engine: null, elevenLabsKey: null, providers: { google: null, openai: null, azure: null, liveAvatar: null },
       },
       db: new PrismaClient({ adapter: new PrismaPGlite(w.pg) }),
       storage: w.storage,
@@ -107,6 +107,7 @@ export class World {
       rooms: w.rooms,
       engines: notConfigured,
       speech: { own: null, elevenLabs: null },
+      writer: null,
       log: pino({ level: "silent" }),
       now: () => w.time,
     };

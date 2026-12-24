@@ -7,6 +7,7 @@ import type { Declaration, DeclarationSettings, SpeechSettings, Tenant } from ".
 import { loadCase, lockCase, type FullCase } from "./cases.js";
 import { addEvidence, dropObject, readObject, storeObject } from "./evidence.js";
 import { advance, confirmedName, CONSENT_VERSION, onCurrentStep, recordResult, type UserContext } from "./journey.js";
+import { enginesFor } from "./providers.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
 
 /** Long enough to read the sentence twice, too short to prepare a video elsewhere. */
@@ -121,7 +122,7 @@ export async function checkDeclaration(app: App, tenant: Tenant, caseId: string)
   const language = row.language as Language;
   const [code, name] = [cipher.readText(row.codeEnc!, `declaration:${row.id}:code`), cipher.readText(row.nameEnc!, `declaration:${row.id}:name`)];
 
-  const watched = await app.engines.videos.watch(await readObject(app, tenant, video), look && selfie ? await readObject(app, tenant, selfie) : null, look);
+  const watched = await (await enginesFor(app, tenant.id)).videos.watch(await readObject(app, tenant, video), look && selfie ? await readObject(app, tenant, selfie) : null, look);
   const configured = watched.outcome.engine !== "none";
   const by = listener(app, speech, outside);
   const heard = watched.sound && by ? await by.write(watched.sound, language) : null;
@@ -141,6 +142,8 @@ export async function checkDeclaration(app: App, tenant: Tenant, caseId: string)
         ...(heard ? { heardEnc: cipher.text(heard.text, `declaration:${row.id}:heard`), heardBy: heard.by, confidence: heard.confidence } : {}),
       },
     });
+    // Only our own server costs nothing by use.
+    if (heard && by !== app.speech.own && watched.seconds) await tx.usageRecord.create({ data: { id: uuid(), tenantId: tenant.id, caseId, provider: "elevenlabs", model: heard.by.replace("ElevenLabs ", ""), unit: "STT_SECONDS", amount: watched.seconds, createdAt: app.now() } });
     const next = retry ? afterFailedTry(step.attempts + 1, step.maxAttempts) : review ? "NEEDS_REVIEW" : "PASSED";
     return { next, code: retry ?? review };
   });

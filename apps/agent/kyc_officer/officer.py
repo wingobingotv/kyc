@@ -10,7 +10,7 @@ import httpx2 as httpx
 from livekit import rtc
 from livekit.agents import Agent, AgentSession, ModelSettings, StopResponse, ToolError, function_tool, llm
 
-from .api import CallOver, EndReason, OfficerApi, Situation, Step
+from .api import CallOver, EndReason, OfficerApi, Persona, Situation, Step
 from .face import Enter, Face, Stage
 from .prompt import instructions
 from .text import LINES, for_model, for_voice, short
@@ -33,9 +33,10 @@ def describe(step: Step) -> str:
 
 
 class Officer(Agent):
-    def __init__(self, api: OfficerApi, now: Situation, face: Callable[[], Face] | None = None, enter: Enter | None = None) -> None:
+    def __init__(self, api: OfficerApi, now: Situation, face: Callable[[], Face] | None = None, enter: Enter | None = None, who: Persona | None = None) -> None:
         self.language = short(now.language)
-        super().__init__(instructions=instructions(self.language, now.platform))
+        super().__init__(instructions=instructions(self.language, now.platform, who.name, who.manner) if who else instructions(self.language, now.platform))
+        self._name = who.name if who else None
         self._api = api
         self._seen = now.step
         self._ends_at = now.ends_at
@@ -51,7 +52,8 @@ class Officer(Agent):
     def line(self, name: Literal["opening", "finished", "time_up", "goodbye"]) -> str:
         lines = LINES[self.language]
         text: str = getattr(lines, name)
-        return text.format(platform=self._platform, recording=lines.recorded if self._recorded else lines.not_recorded)
+        me = (lines.named if self._name else lines.me).format(name=self._name, platform=self._platform)
+        return text.format(me=me, platform=self._platform, recording=lines.recorded if self._recorded else lines.not_recorded)
 
     # ---- Text on its way to the model and to the voice
 

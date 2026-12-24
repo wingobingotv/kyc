@@ -318,7 +318,7 @@ describe("the declaration", () => {
   it("is heard by our own server unless the platform chose ElevenLabs and named its permission", async () => {
     const admin = await w.admin(tenant, "TENANT_ADMIN");
     const speech = "/v1/admin/settings/speech";
-    const choice = { declarations: "elevenlabs", calls_first: null, elevenlabs_permission: null, elevenlabs_keep_nothing: true };
+    const choice = { declarations: "elevenlabs", elevenlabs_permission: null, elevenlabs_keep_nothing: true };
     expect((await reviewer.get(speech)).status).toBe(403);
     expect((await admin.post(speech, choice)).status).toBe(400);
     await declare(await until("own"));

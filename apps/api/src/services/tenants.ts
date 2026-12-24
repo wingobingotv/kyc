@@ -1,8 +1,12 @@
 import { createPublicKey } from "node:crypto";
-import { asPlatform, type App, type Prisma } from "../core/app.js";
+import { asPlatform, forTenant, type App, type Prisma } from "../core/app.js";
 import { TenantCipher, uuid } from "../core/crypto.js";
 import { STANDARD_WORKFLOW } from "../domain/workflow.js";
 import type { CallSettings, RecordingSettings, Tenant } from "../gen/client.js";
+import type { Actor } from "./records.js";
+import { saveCallSettings, saveRecordingSettings, type CallSettingsInput, type RecordingSettingsInput } from "./settings.js";
+
+const OPERATOR: Actor = { type: "platform", id: "cli" };
 
 export interface NewTenant {
   slug: string;
@@ -27,6 +31,9 @@ export function createTenant(app: App, input: NewTenant): Promise<Tenant> {
     await tx.recordingSettings.create({ data: { tenantId: id } });
     await tx.declarationSettings.create({ data: { tenantId: id } });
     await tx.speechSettings.create({ data: { tenantId: id } });
+    await tx.providerSettings.create({ data: { tenantId: id } });
+    await tx.costSettings.create({ data: { tenantId: id } });
+    await tx.reportSettings.create({ data: { tenantId: id } });
     const workflowId = uuid();
     await tx.workflow.create({ data: { id: workflowId, tenantId: id, key: "standard_identity_verification" } });
     await tx.workflowVersion.create({ data: { id: uuid(), tenantId: id, workflowId, version: 1, definition: STANDARD_WORKFLOW as unknown as Prisma.InputJsonObject } });
@@ -34,38 +41,15 @@ export function createTenant(app: App, input: NewTenant): Promise<Tenant> {
   });
 }
 
-const CALL_MODES = ["guided", "voice", "video", "hybrid"];
-export type CallSettingsInput = Partial<Omit<CallSettings, "tenantId">>;
-
-/** Taking a mode away also ends the offer for cases that are open already; they continue on the screen. */
-export async function setCallSettings(app: App, slug: string, input: CallSettingsInput): Promise<CallSettings> {
-  if (input.modes && (input.modes.some((m) => !CALL_MODES.includes(m)) || !input.modes.includes("guided"))) throw new Error(`modes: guided, and any of ${CALL_MODES.slice(1).join(", ")}`);
-  // The database has the same limits. Here they get a readable message.
-  for (const [name, min, max] of [["weakNetworkSeconds", 3, 60], ["callMinutes", 1, 20], ["videoMinutes", 1, 20]] as const) {
-    const value = input[name];
-    if (value !== undefined && !(Number.isInteger(value) && value >= min && value <= max)) throw new Error(`${name}: a whole number from ${min} to ${max}`);
-  }
-  return asPlatform(app, async (tx) => {
-    const { id } = await tx.tenant.findUniqueOrThrow({ where: { slug } });
-    return tx.callSettings.update({ where: { tenantId: id }, data: { ...input, ...(input.modes ? { modes: [...new Set(input.modes)] } : {}) } });
-  });
-}
-
-export type RecordingSettingsInput = Partial<Omit<RecordingSettings, "tenantId">>;
-
-/** Holds for calls that start from now on. A recording keeps what its user agreed to. */
-export async function setRecordingSettings(app: App, slug: string, input: RecordingSettingsInput): Promise<RecordingSettings> {
-  if (input.mode && !["off", "audio", "video"].includes(input.mode)) throw new Error("mode: off, audio or video");
-  if (input.quality && !["standard", "low"].includes(input.quality)) throw new Error("quality: standard or low");
-  const days = input.retentionDays;
-  if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= 3650)) throw new Error("retentionDays: a whole number from 1 to 3650");
-  return asPlatform(app, async (tx) => {
-    const { id } = await tx.tenant.findUniqueOrThrow({ where: { slug } });
-    const next = { ...(await tx.recordingSettings.findUniqueOrThrow({ where: { tenantId: id } })), ...input };
-    if (next.mode === "off" && (input.required || input.transcript)) throw new Error("With --mode off nothing can be required or written down");
-    return tx.recordingSettings.update({ where: { tenantId: id }, data: next.mode === "off" ? { ...next, required: false, transcript: false } : next });
-  });
-}
+/** The operator's way to the same settings that a platform's administrator has on a page. */
+export const setCallSettings = async (app: App, slug: string, input: CallSettingsInput): Promise<CallSettings> => {
+  const tenant = await asPlatform(app, (tx) => tx.tenant.findUniqueOrThrow({ where: { slug } }));
+  return forTenant(app, tenant.id, (tx) => saveCallSettings(app, tx, tenant, input, OPERATOR));
+};
+export const setRecordingSettings = async (app: App, slug: string, input: RecordingSettingsInput): Promise<RecordingSettings> => {
+  const tenant = await asPlatform(app, (tx) => tx.tenant.findUniqueOrThrow({ where: { slug } }));
+  return forTenant(app, tenant.id, (tx) => saveRecordingSettings(app, tx, tenant, input, OPERATOR));
+};
 
 export async function addTenantKey(app: App, slug: string, keyId: string, publicKeyPem: string): Promise<void> {
   if (!/^[\w-]{1,64}$/.test(keyId)) throw new Error("key id: letters, digits, _ and -");

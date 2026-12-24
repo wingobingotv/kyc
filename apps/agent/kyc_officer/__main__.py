@@ -16,6 +16,7 @@ from .face import join
 from .officer import Officer
 from .providers import ears, face, mind, settings, voice
 from .transcript import Transcript
+from .usage import count, tell_usage
 
 log = logging.getLogger("kyc_officer")
 USER_ARRIVES_WITHIN = 60
@@ -25,12 +26,12 @@ server = AgentServer(num_idle_processes=1)
 
 
 async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
-    now = await api.situation()
-    officer = Officer(api, now, face(config), partial(join, os.environ["LIVEKIT_URL"]))
+    now, setup = await api.situation(), await api.setup()
+    officer = Officer(api, now, face(config, setup), partial(join, os.environ["LIVEKIT_URL"]), setup.officer)
     session: AgentSession[None] = AgentSession(
-        stt=ears(config, officer.language, now.speech_first),
-        llm=mind(config),
-        tts=voice(config, officer.language, now.speech_first),
+        stt=ears(config, officer.language, setup),
+        llm=mind(config, setup),
+        tts=voice(config, officer.language, setup),
         # "adaptive" interruptions and the turn detector would send speech to LiveKit's cloud.
         turn_handling={"turn_detection": "vad", "endpointing": {"min_delay": 0.6, "max_delay": 3.0}, "interruption": {"mode": "vad", "min_duration": 0.5}},
         user_away_timeout=None,
@@ -77,15 +78,18 @@ async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
     await api.joined()
 
     attending = asyncio.create_task(officer.attend(session))
+    counting = asyncio.create_task(count(api, session))
     either: set[asyncio.Future[Any]] = {attending, ended}
     try:
         await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
         return attending.result() if attending.done() else ended.result()
     finally:
         attending.cancel()
+        counting.cancel()
         # It still has to end the face's session, which costs money by the minute.
         await asyncio.wait({attending})
         await session.aclose()
+        await tell_usage(api, session)
         if transcript:
             await transcript.close()
 

@@ -9,6 +9,7 @@ import { currentUserStep, OPEN_STATUSES } from "../domain/workflow.js";
 import type { Call, Case, Recording, RecordingPart, RecordingSettings, RecordingStatus, Tenant } from "../gen/client.js";
 import { loadCase, publish } from "./cases.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
+import { forgetText } from "./reports.js";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -244,6 +245,7 @@ export async function deleteExpiredRecordings(app: App): Promise<number> {
     for (const part of r.parts) await deletePieces(app, r, part.id);
     await forTenant(app, r.tenantId, async (tx) => {
       const lines = await tx.transcriptLine.deleteMany({ where: { recordingId: r.id } });
+      await forgetText(tx, r.caseId);
       await tx.recordingPart.updateMany({ where: { recordingId: r.id }, data: { status: "DELETED" } });
       await tx.recording.update({ where: { id: r.id }, data: { status: "DELETED", deletedAt: app.now() } });
       await audit(app, tx, { tenantId: r.tenantId, actor: ENGINE, action: "recording.delete", targetType: "recording", targetId: publicId("rec", r.id), caseId: r.caseId, data: { files: r.parts.length, lines: lines.count } });
@@ -325,7 +327,7 @@ export async function transcriptOf(app: App, tx: Tx, tenant: Tenant, id: string,
   await opened(app, tx, id, adminId);
   const cipher = cipherFor(app, tenant);
   const lines = await tx.transcriptLine.findMany({ where: { recordingId: id }, orderBy: [{ startedAt: "asc" }, { id: "asc" }] });
-  return { lines: lines.map((l) => ({ speaker: l.speaker, started_at: l.startedAt.toISOString(), ended_at: l.endedAt.toISOString(), text: cipher.readText(l.textEnc, `line:${l.id}`), confidence: l.confidence, step: l.stepType })) };
+  return { lines: lines.map((l) => ({ id: publicId("line", l.id), speaker: l.speaker, started_at: l.startedAt.toISOString(), ended_at: l.endedAt.toISOString(), text: cipher.readText(l.textEnc, `line:${l.id}`), confidence: l.confidence, step: l.stepType })) };
 }
 
 export interface MediaReply {

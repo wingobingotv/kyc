@@ -2,21 +2,23 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2 as httpx
 import pytest
-from livekit.agents import AgentSession, llm
+from livekit.agents import AgentSession, llm, metrics
+from livekit.plugins import azure, elevenlabs
 
 from kyc_officer import officer as module
 from kyc_officer import transcript as transcript_module
-from kyc_officer.api import OfficerApi
+from kyc_officer.api import Choice, OfficerApi, Persona, Setup
 from kyc_officer.officer import Officer
-from kyc_officer.providers import VOICES, Settings, _order, ears, mind, settings, voice
+from kyc_officer.providers import VOICES, _chosen, ears, mind, settings, voice
 from kyc_officer.text import LINES, for_voice, without_numbers
 from kyc_officer.transcript import Transcript, line
+from kyc_officer.usage import tell_usage
 
 Reply = str | tuple[str, dict[str, Any]]
 FRONT = {"type": "DOCUMENT_FRONT", "instruction": "Photograph the front.", "problem": None, "attempts_left": 5}
@@ -36,6 +38,7 @@ class Kyc:
         self.recorded = False
         self.lines: list[dict[str, Any]] = []
         self.trouble: list[int] = []
+        self.items: list[dict[str, Any]] = []
         self.declaration: dict[str, str] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -44,10 +47,15 @@ class Kyc:
         if self.over or request.headers["authorization"] != "Bearer secret":
             return httpx.Response(401, json={"error": {"code": "SESSION_EXPIRED"}})
         if request.url.path == "/v1/officer/call":
-            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "declaration": self.declaration, "speech_first": None, "recorded": self.recorded, "transcript": self.recorded})
+            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "declaration": self.declaration, "recorded": self.recorded, "transcript": self.recorded})
         if request.url.path == "/v1/officer/face":
             return httpx.Response(200, json={"number": 1, "room": "call_1_face_1", "url": "wss://rtc.test", "officer_token": "officer-ticket", "provider_token": "provider-ticket"})
+        if request.url.path == "/v1/officer/setup":
+            return httpx.Response(200, json={"language_model": [{"provider": "google", "model": None}], "hearing": [], "speaking": [], "answer_tokens": None, "officer": asdict(SARA)})
         body = json.loads(request.content)
+        if request.url.path == "/v1/officer/usage":
+            self.items = body["items"]
+            return httpx.Response(204)
         if request.url.path == "/v1/officer/face/ended":
             self.face_ended.append(body)
             self.face = None
@@ -196,8 +204,8 @@ async def test_the_opening_comes_first_and_says_it_is_an_ai() -> None:
         attending = asyncio.create_task(officer.attend(session))
         await until(lambda: len(said(session)) == 2)
         attending.cancel()
-        assert said(session)[0] == LINES["fa"].opening.format(platform="WingoBingo", recording="این تماس ضبط نمی‌شه")
-    assert "هوش مصنوعی" in LINES["fa"].opening and "DOCUMENT_FRONT" in model.shown[0]
+        assert said(session)[0] == LINES["fa"].opening.format(me="من دستیار هوش مصنوعی WingoBingo هستم، نه یه آدم واقعی", recording="این تماس ضبط نمی‌شه")
+    assert "DOCUMENT_FRONT" in model.shown[0]
 
 
 async def test_it_follows_the_screen() -> None:
@@ -314,7 +322,10 @@ def test_every_language_is_complete() -> None:
     assert set(LINES) == set(VOICES) == {"fa", "ar", "en", "fr"}
     for lines in LINES.values():
         assert lines.recorded != lines.not_recorded and "{recording}" in lines.opening
-        assert "{platform}" in lines.opening and "{platform}" in lines.finished
+        assert "{me}" in lines.opening and "{platform}" in lines.finished and "{name}" in lines.named
+        assert all("{platform}" in me for me in (lines.me, lines.named))
+    for words in (["هوش مصنوعی", "نه یه آدم واقعی"], ["المساعد الذكي", "ولست شخصاً حقيقياً"], ["AI assistant", "not a real person"], ["assistant IA", "pas une vraie personne"]):
+        assert sum(all(w in lines.me and w in lines.named for w in words) for lines in LINES.values()) == 1
 
 
 GOOD = {"KYC_API_ORIGIN": "http://api:8080", "OFFICER_SPEECH": "azure", "OFFICER_LLM": "google", "AZURE_SPEECH_KEY": "k", "AZURE_SPEECH_REGION": "r", "GOOGLE_API_KEY": "k", "GOOGLE_MODEL": "m"}
@@ -356,7 +367,60 @@ async def test_the_declaration_is_read_out_word_for_word_and_once() -> None:
     assert "4 8 2 9 1 7" not in "".join(model.shown) and "7 3 5 2 6 1" not in "".join(model.shown)
 
 
-def test_the_platforms_choice_comes_first_among_what_the_server_has() -> None:
-    s = Settings("http://api", ("azure", "elevenlabs"), ("google",), None, {})
-    assert [_order(s, first) for first in (None, "elevenlabs", "azure", "other")] == [["azure", "elevenlabs"], ["elevenlabs", "azure"], ["azure", "elevenlabs"], ["azure", "elevenlabs"]]
-    assert _order(replace(s, speech=("azure",)), "elevenlabs") == ["azure"]
+ALL = {**GOOD, "ELEVEN_API_KEY": "k", "OPENAI_API_KEY": "k", "OPENAI_BASE_URL": "https://llm.test/v1"}
+SARA = Persona(name="سارا", azure="fa-IR-FaridNeural", elevenlabs="v1", rate=0.9, avatar="a1", manner="Warm and patient.")
+
+
+def test_the_platforms_choice_counts_as_far_as_the_server_has_keys() -> None:
+    s = settings(ALL)
+
+    def names(*wanted: Choice, usual: tuple[str, ...] = ("azure",)) -> list[str]:
+        return [c.provider for c in _chosen(s, wanted, usual, lambda _: True)]
+
+    assert names() == ["azure"]
+    assert names(Choice("elevenlabs", None), Choice("azure", None)) == ["elevenlabs", "azure"]
+    assert names(Choice("other", None)) == ["azure"]
+    # OPENAI_MODEL is not set here, so the platform has to name one.
+    assert names(Choice("openai", None), usual=("google",)) == ["google"]
+    assert names(Choice("openai", "qwen"), usual=("google",)) == ["openai"]
+
+
+async def test_an_officer_brings_its_voice_and_the_services_their_models() -> None:
+    s = settings(ALL)
+    setup = Setup((Choice("openai", "qwen"),), (Choice("elevenlabs", "scribe_x"),), (Choice("elevenlabs", "eleven_x"),), 300, SARA)
+    heard, spoken, thinking = ears(s, "fa", setup), voice(s, "fa", setup), mind(s, setup)
+    assert (heard.model, spoken.model, thinking.model) == ("scribe_x", "eleven_x", "qwen")
+    assert isinstance(spoken, elevenlabs.TTS) and spoken._opts.voice_id == "v1"
+    by_azure = voice(s, "fa", replace(setup, speaking=()))
+    assert isinstance(by_azure, azure.TTS) and (by_azure._opts.voice, by_azure._opts.language) == ("fa-IR-FaridNeural", "fa-IR")
+    for service in (heard, spoken, thinking, by_azure):
+        await service.aclose()
+
+
+async def test_a_named_officer_still_says_that_it_is_an_ai() -> None:
+    kyc = Kyc()
+    model = Model()
+    async with kyc.api() as api:
+        officer = Officer(api, await api.situation(), who=SARA)
+        session: AgentSession[None] = AgentSession(llm=model, vad=None)
+        await session.start(officer, record=False)
+        await session.run(user_input="سلام")
+        await session.aclose()
+    assert "من سارا هستم، دستیار هوش مصنوعی WingoBingo، نه یه آدم واقعی" in officer.line("opening")
+    shown = model.shown[0]
+    assert "Warm and patient." in shown and shown.index("Warm and patient.") < shown.index("# What you cannot do")
+
+
+async def test_the_setup_is_read_and_the_usage_is_sent() -> None:
+    kyc = Kyc()
+    async with call(kyc, Model()) as (_, session), kyc.api() as api:
+        assert await api.setup() == Setup((Choice("google", None),), (), (), None, SARA)
+        for m in (
+            metrics.LLMMetrics(label="", request_id="", timestamp=0, duration=1, ttft=0, cancelled=False, completion_tokens=20, prompt_tokens=100, prompt_cached_tokens=60, total_tokens=120, tokens_per_second=1, metadata={"model_name": "quick", "model_provider": "Gemini"}),
+            metrics.TTSMetrics(label="", request_id="", timestamp=0, ttfb=0, duration=1, audio_duration=2, cancelled=False, characters_count=40, streamed=True, metadata={"model_name": "unknown", "model_provider": "Azure TTS"}),
+        ):
+            session._usage_collector.collect(m)
+        await tell_usage(api, session)
+        kyc.down = True
+        await tell_usage(api, session)
+    assert [(i["provider"], i["model"], i["unit"], i["amount"]) for i in kyc.items] == [("google", "quick", "LLM_INPUT_TOKENS", 40), ("google", "quick", "LLM_CACHED_TOKENS", 60), ("google", "quick", "LLM_OUTPUT_TOKENS", 20), ("azure", "standard", "TTS_CHARACTERS", 40)]

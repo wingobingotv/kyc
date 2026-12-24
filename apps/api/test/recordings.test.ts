@@ -389,8 +389,8 @@ describe("the transcript", () => {
     const path = `/v1/recordings/${(await listed("words")).body[0].id}`;
     await reviewer.post(`${path}/access`, { reason: "Case review" });
     expect((await reviewer.get(`${path}/transcript`)).body.lines).toEqual([
-      { ...lines[1], confidence: null, step: "DOCUMENT_FRONT" },
-      { ...lines[0], text: "کد ملی من ••• است و ۲ برادر دارم", step: "DOCUMENT_FRONT" },
+      { id: expect.stringMatching(/^line_/), ...lines[1], confidence: null, step: "DOCUMENT_FRONT" },
+      { id: expect.stringMatching(/^line_/), ...lines[0], text: "کد ملی من ••• است و ۲ برادر دارم", step: "DOCUMENT_FRONT" },
     ]);
   });
   it("refuses lines that make no sense", async () => {

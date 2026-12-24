@@ -11,6 +11,9 @@ class Lines:
     """Approved text. It is never generated, so a user always hears it in full and unchanged."""
 
     opening: str
+    # Who is speaking, without and with a name. Both say that it is an AI.
+    me: str
+    named: str
     recorded: str
     not_recorded: str
     finished: str
@@ -21,7 +24,9 @@ class Lines:
 
 LINES: dict[str, Lines] = {
     "fa": Lines(
-        opening="سلام، وقتتون بخیر. من دستیار هوش مصنوعی {platform} هستم، نه یه آدم واقعی، و {recording}. اینجام که توی مراحل احراز هویت روی صفحه کمکتون کنم. لطفاً شماره‌های مدارکتون رو برای من نخونید؛ فقط روی صفحه واردشون کنید.",
+        opening="سلام، وقتتون بخیر. {me}، و {recording}. اینجام که توی مراحل احراز هویت روی صفحه کمکتون کنم. لطفاً شماره‌های مدارکتون رو برای من نخونید؛ فقط روی صفحه واردشون کنید.",
+        me="من دستیار هوش مصنوعی {platform} هستم، نه یه آدم واقعی",
+        named="من {name} هستم، دستیار هوش مصنوعی {platform}، نه یه آدم واقعی",
         recorded="این تماس، همون‌طور که قبول کردید، ضبط می‌شه",
         not_recorded="این تماس ضبط نمی‌شه",
         finished="کار شما تموم شد، ممنون از همراهی‌تون. مدارکتون رو یه همکار بررسی می‌کنه و نتیجه رو {platform} بهتون خبر می‌ده. روزتون بخیر.",
@@ -30,7 +35,9 @@ LINES: dict[str, Lines] = {
         declaration="جمله‌ای که باید بخونید اینه: {text} هر وقت آماده بودید، شروع ضبط رو بزنید و از روی صفحه بخونید.",
     ),
     "ar": Lines(
-        opening="مرحباً بك. أنا المساعد الذكي لدى {platform}، ولست شخصاً حقيقياً، {recording}. أنا هنا لمساعدتك في خطوات التحقق من الهوية على الشاشة. من فضلك لا تقرأ لي أرقام وثائقك، بل اكتبها على الشاشة فقط.",
+        opening="مرحباً بك. {me}، {recording}. أنا هنا لمساعدتك في خطوات التحقق من الهوية على الشاشة. من فضلك لا تقرأ لي أرقام وثائقك، بل اكتبها على الشاشة فقط.",
+        me="أنا المساعد الذكي لدى {platform}، ولست شخصاً حقيقياً",
+        named="أنا {name}، المساعد الذكي لدى {platform}، ولست شخصاً حقيقياً",
         recorded="وهذه المكالمة تُسجَّل بموافقتك",
         not_recorded="وهذه المكالمة غير مسجَّلة",
         finished="لقد أكملت جميع الخطوات، شكراً لك. سيراجع أحد الموظفين مستنداتك، وستصلك النتيجة من {platform}. مع السلامة.",
@@ -39,7 +46,9 @@ LINES: dict[str, Lines] = {
         declaration="هذه هي الجملة التي ستقرؤها: {text} عندما تكون مستعداً، ابدأ التسجيل واقرأها من الشاشة.",
     ),
     "en": Lines(
-        opening="Hello. I'm the AI assistant of {platform}. I'm not a real person, and this call is {recording}. I'm here to help you with the identity steps on your screen. Please don't read me any numbers from your documents. Type them on the screen instead.",
+        opening="Hello. {me}, and this call is {recording}. I'm here to help you with the identity steps on your screen. Please don't read me any numbers from your documents. Type them on the screen instead.",
+        me="I'm the AI assistant of {platform}. I'm not a real person",
+        named="I'm {name}, the AI assistant of {platform}. I'm not a real person",
         recorded="recorded, as you agreed",
         not_recorded="not recorded",
         finished="That was the last step. Thank you. A member of staff will review your documents, and {platform} will tell you the result. Goodbye.",
@@ -48,7 +57,9 @@ LINES: dict[str, Lines] = {
         declaration="This is the sentence to read out: {text} When you are ready, start the recording and read it from the screen.",
     ),
     "fr": Lines(
-        opening="Bonjour. Je suis l'assistant IA de {platform}. Je ne suis pas une vraie personne, et cet appel {recording}. Je suis là pour vous aider dans les étapes de vérification d'identité à l'écran. Merci de ne pas me lire les numéros de vos documents : saisissez-les uniquement à l'écran.",
+        opening="Bonjour. {me}, et cet appel {recording}. Je suis là pour vous aider dans les étapes de vérification d'identité à l'écran. Merci de ne pas me lire les numéros de vos documents : saisissez-les uniquement à l'écran.",
+        me="Je suis l'assistant IA de {platform}. Je ne suis pas une vraie personne",
+        named="Je suis {name}, l'assistant IA de {platform}. Je ne suis pas une vraie personne",
         recorded="est enregistré, comme vous l'avez accepté",
         not_recorded="n'est pas enregistré",
         finished="C'était la dernière étape, merci. Un membre de l'équipe va examiner vos documents, et {platform} vous communiquera le résultat. Au revoir.",

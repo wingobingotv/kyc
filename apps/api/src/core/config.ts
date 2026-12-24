@@ -1,5 +1,6 @@
 import { createPrivateKey, type KeyObject } from "node:crypto";
 import Joi from "joi";
+import type { WriterConfig } from "../adapters/writer.js";
 
 export interface Config {
   production: boolean;
@@ -22,6 +23,15 @@ export interface Config {
   engine: { url: string; token: string } | null;
   /** Used only for platforms whose administrators chose it and named the permission. */
   elevenLabsKey: string | null;
+  /** Keys of the officer's services, only to ask whether they answer. The worker has them; the API does not. */
+  providers: {
+    google: { key: string } | null;
+    openai: { key: string; url: string } | null;
+    azure: { key: string; region: string } | null;
+    liveAvatar: { key: string } | null;
+  };
+  /** Writes sentences for reports. Null: reports hold findings only. */
+  writer: WriterConfig | null;
   smtpUrl: string | null;
   mailFrom: string;
 }
@@ -57,6 +67,19 @@ const schema = Joi.object({
   ENGINE_TOKEN: Joi.string().min(32).empty(""),
   ENGINE_URL: Joi.string().uri({ scheme: ["http", "https"] }).when("ENGINE_TOKEN", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
   ELEVEN_API_KEY: Joi.string().empty(""),
+  GOOGLE_API_KEY: Joi.string().empty(""),
+  OPENAI_API_KEY: Joi.string().empty(""),
+  OPENAI_BASE_URL: Joi.string().uri({ scheme: ["http", "https"] }).empty(""),
+  AZURE_SPEECH_KEY: Joi.string().empty(""),
+  // Part of an address, so nothing else may stand in it.
+  AZURE_SPEECH_REGION: Joi.string().pattern(/^[a-z0-9]+$/).empty(""),
+  LIVEAVATAR_API_KEY: Joi.string().empty(""),
+  // See "Reports" in README.md.
+  WRITER_URL: Joi.string().uri({ scheme: ["http", "https"] }).empty(""),
+  WRITER_MODEL: Joi.string().max(120).empty("").when("WRITER_URL", { is: Joi.exist(), then: Joi.required() }),
+  WRITER_API_KEY: Joi.string().empty(""),
+  // Nobody may forget it by accident: another company's server has to be called one.
+  WRITER_OUTSIDE: Joi.boolean().empty("").when("WRITER_URL", { is: Joi.exist(), then: Joi.required() }),
   SMTP_URL: Joi.string().uri({ scheme: ["smtp", "smtps"] }).allow("").optional(),
   MAIL_FROM: Joi.string().default("WingoBingo KYC <no-reply@kyc.wingobingo.tv>"),
 }).unknown(true);
@@ -99,6 +122,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     recordingsDir: (value.LIVEKIT_PUBLIC_URL && value.RECORDINGS_DIR) || null,
     engine: value.ENGINE_TOKEN ? { url: value.ENGINE_URL.replace(/\/$/, ""), token: value.ENGINE_TOKEN } : null,
     elevenLabsKey: value.ELEVEN_API_KEY ?? null,
+    providers: {
+      google: value.GOOGLE_API_KEY ? { key: value.GOOGLE_API_KEY } : null,
+      openai: value.OPENAI_API_KEY && value.OPENAI_BASE_URL ? { key: value.OPENAI_API_KEY, url: value.OPENAI_BASE_URL.replace(/\/$/, "") } : null,
+      azure: value.AZURE_SPEECH_KEY && value.AZURE_SPEECH_REGION ? { key: value.AZURE_SPEECH_KEY, region: value.AZURE_SPEECH_REGION } : null,
+      liveAvatar: value.LIVEAVATAR_API_KEY ? { key: value.LIVEAVATAR_API_KEY } : null,
+    },
+    writer: value.WRITER_URL ? { url: value.WRITER_URL.replace(/\/$/, ""), key: value.WRITER_API_KEY ?? null, model: value.WRITER_MODEL, outside: value.WRITER_OUTSIDE } : null,
     smtpUrl: value.SMTP_URL || null,
     mailFrom: value.MAIL_FROM,
   };

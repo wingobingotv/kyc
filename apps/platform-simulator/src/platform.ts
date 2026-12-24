@@ -66,6 +66,17 @@ export class Platform {
     return this.cases.get(userId)!;
   }
 
+  /** Tells the KYC service that something has happened. Its rules decide what follows. The same id twice counts once. */
+  async sendSignal(userId: string, type: string, attributes: Record<string, string | number | boolean>, id: string = randomUUID()): Promise<{ case_id: string | null; investigation: boolean }> {
+    const { status, body } = await this.call<{ investigation: boolean; verification_case: { case_id: string; status: string; case_version: number } | null }>("POST", "/v1/risk-events", {
+      source_event_id: id, external_user_id: userId, type, occurred_at: this.now().toISOString(), language: "fa-IR", attributes,
+    });
+    if (status !== 200) throw new Error(`KYC answered ${status}`);
+    const c = body.verification_case;
+    if (c) this.remember(userId, { caseId: c.case_id, status: c.status, version: c.case_version });
+    return { case_id: c?.case_id ?? null, investigation: body.investigation };
+  }
+
   /** After the platform's own login check. Returns where to send the browser, or null when nothing is required. */
   async afterLogin(userId: string): Promise<string | null> {
     const c = this.cases.get(userId);

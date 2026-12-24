@@ -30,10 +30,20 @@ beforeAll(async () => {
   const [help] = (await admin.get(`/v1/admin/cases/${caseId}`)).body.support_requests;
   const link = (await admin.post(`/v1/evidence/${evidence.id}/access-token`, { reason: "Isolation test" })).body.url as string;
   const [delivery] = (await admin.get("/v1/admin/webhook-deliveries")).body;
-  ids = { caseId, sessionId: session.body.session_id, stepId, externalUserId: "a-user", evidenceId: evidence.id, deliveryId: delivery.id, supportRequestId: help.id, declarationId, token: link.split("/").at(-1)!, ...(await recording(a.tenant.id)) };
+  ids = { caseId, sessionId: session.body.session_id, stepId, externalUserId: "a-user", evidenceId: evidence.id, deliveryId: delivery.id, supportRequestId: help.id, declarationId, token: link.split("/").at(-1)!, ...(await recording(a.tenant.id)), ...(await rule()) };
 });
 afterAll(() => w.stop());
 beforeEach(() => w.advance(61_000));
+
+const RULE = { name: "Isolation", mode: "on", priority: 1, signals: [], condition: { fact: "a", op: "eq", value: 1 }, cooldown_hours: 0, action: { type: "INVESTIGATE", reason_code: "TEST" } };
+const OFFICER = { title: "Isolation", active: false, position: 1, voices: { en: { name: "Emma", azure: null, elevenlabs: null, rate: 1 } }, workflows: [], avatar: null, manner: "" };
+/** One of platform a's, and an investigation that it started. */
+async function rule(): Promise<Record<"ruleId" | "runId" | "officerId" | "adminId", string>> {
+  const manager = await w.admin(a.tenant, "TENANT_ADMIN", "rules@alpha.test");
+  const made = await manager.post("/v1/rules", RULE);
+  await a.platform.call("POST", "/v1/risk-events", { source_event_id: "1", external_user_id: "a-user", type: "TEST", occurred_at: w.time.toISOString(), language: "en", attributes: { a: 1 } });
+  return { adminId: (await manager.get("/v1/admin/staff")).body[0].id, officerId: (await manager.post("/v1/admin/officers", OFFICER)).body.id, ruleId: made.body.id, runId: (await manager.get("/v1/rule-runs")).body.items[0].id };
+}
 
 /** One that belongs to platform a and could be played. */
 async function recording(tenantId: string): Promise<{ recordingId: string; partId: string }> {
@@ -51,7 +61,7 @@ const later = "2027-06-01T00:00:00.000Z";
 const BODIES: Record<string, unknown> = {
   approve: { expected_version: 1, reason_code: "OK_CONFIRMED" }, reject: { expected_version: 1, reason_code: "OK_CONFIRMED" }, cancel: { expected_version: 1, reason_code: "OK_CONFIRMED" },
   resubmission: { expected_version: 1, steps: [{ type: "DOCUMENT_FRONT", reason_code: "UNCLEAR" }] }, extend: { expected_version: 1, due_at: later },
-  notes: { text: "note" }, "access-token": { reason: "Isolation test" }, access: { reason: "Isolation test" }, consents: { privacy: true, biometric: true, language: "en" }, "device-check": { camera: true },
+  notes: { text: "note" }, assign: { admin_id: "me" }, escalate: { reason_code: "UNSURE_PERSON" }, close: { note: "Isolation test" }, "access-token": { reason: "Isolation test" }, access: { reason: "Isolation test" }, consents: { privacy: true, biometric: true, language: "en" }, "device-check": { camera: true },
   declaration: { expected_version: 1, reason_code: "OK_CONFIRMED", required: false }, document: { country: "IR", type: "PASSPORT" }, details: { full_name: "x", date_of_birth: "1990-01-01", document_number: "1", calendar: "gregorian" },
 };
 const fill = (path: string): string => `/v1${path.replace(/\{(\w+)\}/g, (_, name: string) => ids[name]!)}`;
@@ -67,13 +77,16 @@ describe("behind nginx", () => {
 
 describe("tenant isolation", () => {
   it("answers 404 to another tenant on every route that names something", async () => {
-    const admin = await w.admin(b.tenant, "SENIOR_REVIEWER");
+    const senior = await w.admin(b.tenant, "SENIOR_REVIEWER");
+    const manager = await w.admin(b.tenant, "TENANT_ADMIN");
     await b.platform.requireVerification("b-user");
     const user = await w.open((await b.platform.afterLogin("b-user"))!);
     const tried: string[] = [];
     for (const spec of routes(w.app).filter((s) => s.path.includes("{") && !s.access.includes("public"))) {
       const path = fill(spec.path);
-      const body = spec.path === "/me/steps/{stepId}/declaration" ? { consent: true, language: "en" } : BODIES[path.split("/").at(-1)!] ?? {};
+      // Someone who may use the route, so that only the platform is the wrong one.
+      const admin = spec.roles?.includes("SENIOR_REVIEWER") ? senior : manager;
+      const body = spec.path === "/me/steps/{stepId}/declaration" ? { consent: true, language: "en" } : spec.path === "/rules/{ruleId}" ? { ...RULE, expected_version: 1 } : spec.path === "/admin/staff/{adminId}" ? { role: "REVIEWER", active: false } : spec.path === "/admin/officers/{officerId}" ? { ...OFFICER, expected_version: 1 } : BODIES[path.split("/").at(-1)!] ?? {};
       const answers: { status: number; body: unknown }[] = [];
       if (spec.access.includes("platform")) answers.push(await b.platform.call(spec.method, path, spec.method === "POST" ? (body as object) : undefined));
       if (spec.access.includes("admin")) answers.push(spec.method === "GET" ? await admin.get(path) : await admin.post(path, body));

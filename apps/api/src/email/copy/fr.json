@@ -4,6 +4,7 @@
   "RESUBMISSION": { "subject": "Il manque un élément à votre vérification {{platform}}", "title": "Veuillez refaire une partie de la vérification", "body": "Une partie de votre envoi n’a pas pu être utilisée. Vous n’avez que cette partie à refaire ; le reste est enregistré.", "button": "Continuer" },
   "APPROVED": { "subject": "Votre compte {{platform}} est vérifié", "title": "Votre identité est vérifiée", "body": "Votre identité a été vérifiée. Vous n’avez rien d’autre à faire.", "button": "Aller sur {{platform}}" },
   "REJECTED": { "subject": "À propos de votre vérification {{platform}}", "title": "Nous n’avons pas pu vérifier votre identité", "body": "Un membre de notre équipe a examiné votre dossier et n’a pas pu vérifier votre identité. Si vous pensez qu’il s’agit d’une erreur, contactez l’assistance et demandez un nouvel examen par une autre personne.", "button": "Contacter l’assistance" },
+  "budget": { "title": "{{platform}} : {{percent}} % du budget mensuel est utilisé", "body": "Les vérifications d'identité de {{platform}} ont coûté {{cost}} ce mois-ci, pour un budget de {{budget}}. Rien n'a été arrêté : les appels et les contrôles continuent.", "button": "Voir les coûts" },
   "deadline": "Merci de terminer avant le {{date}}.",
   "safety": "Vous devrez d’abord vous connecter à {{platform}}. Nous ne demandons jamais votre mot de passe, votre numéro de carte ni vos documents par e-mail."
 }

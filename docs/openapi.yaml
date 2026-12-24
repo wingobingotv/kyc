@@ -15,8 +15,8 @@ paths:
   # ---- Cases
   /verification-cases:
     post:
-      summary: Create a case, or return the one that is already open (200)
-      security: [{ signedRequest: [] }]
+      summary: Create a case, or return the one that is already open (200). On the reviewers' site only for senior reviewers and administrators
+      security: [{ signedRequest: [] }, { adminSession: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateCase" } } } }
       responses: { "200": { $ref: "#/components/responses/Case" }, "201": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
     get:
@@ -259,6 +259,14 @@ paths:
       summary: Which step is open and what helps with it. No personal data
       security: [{ officerCall: [] }]
       responses: { "200": { description: Situation, content: { application/json: { schema: { type: object, required: [language, platform, ends_at, recorded, transcript, open, step, steps_left, face], properties: { recorded: { type: boolean, description: The user agreed to a recording }, transcript: { type: boolean, description: What is said is to be sent to /officer/transcript }, face: { type: [object, "null"], description: The face that should be shown now, required: [number, ends_at], properties: { number: { type: integer }, ends_at: { type: string, format: date-time } } }, language: { $ref: "#/components/schemas/Language" }, platform: { type: string }, ends_at: { type: string, format: date-time }, open: { type: boolean, description: False when the user has nothing left to do }, step: { type: [object, "null"], required: [type, instruction, problem, attempts_left], properties: { type: { $ref: "#/components/schemas/StepType" }, instruction: { type: string }, problem: { type: [string, "null"] }, attempts_left: { type: integer } } }, steps_left: { type: integer } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /officer/setup:
+    get: { summary: "Who speaks, with which voice and through which services. No key, and nothing about the user", security: [{ officerCall: [] }], responses: { "200": { description: Setup }, default: { $ref: "#/components/responses/Error" } } }
+  /officer/usage:
+    post:
+      summary: What the call has used so far at each provider. Totals, so a repeated message changes nothing. Accepted until five minutes after the call
+      security: [{ officerCall: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, minItems: 1, maxItems: 50, items: { type: object, required: [provider, model, unit, amount], properties: { provider: { type: string }, model: { type: string }, unit: { type: string, enum: [LLM_INPUT_TOKENS, LLM_CACHED_TOKENS, LLM_OUTPUT_TOKENS, TTS_CHARACTERS, STT_SECONDS] }, amount: { type: number, minimum: 0 } } } } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
   /officer/call/joined:
     post: { summary: The officer is in the room, security: [{ officerCall: [] }], responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } } }
   /officer/call/left:
@@ -304,16 +312,58 @@ paths:
     get: { summary: "Name, role and what the role may do", security: [{ adminSession: [] }], responses: { "200": { description: Administrator }, default: { $ref: "#/components/responses/Error" } } }
   /admin/cases:
     get:
-      summary: The review list, longest waiting first
+      summary: The review list. The most urgent first, and among those the one that has waited longest
       security: [{ adminSession: [] }]
       parameters:
         - { name: status, in: query, schema: { $ref: "#/components/schemas/CaseStatus" } }
+        - { name: from, in: query, schema: { type: string, format: date-time }, description: Created at this time or later }
+        - { name: to, in: query, schema: { type: string, format: date-time }, description: Created before this time }
+        - { name: country, in: query, schema: { type: string }, description: Of the document }
+        - { name: reason, in: query, schema: { $ref: "#/components/schemas/Code" } }
+        - { name: priority, in: query, schema: { type: string, enum: [HIGH, NORMAL, LOW] } }
+        - { name: reviewer, in: query, schema: { type: string }, description: "adm_…, me, or none for cases that nobody has taken" }
+        - { name: workflow, in: query, schema: { type: string } }
+        - { name: call_mode, in: query, schema: { type: string, enum: [guided, voice, video, hybrid] } }
+        - { name: escalated, in: query, schema: { type: boolean } }
         - { name: help, in: query, schema: { type: boolean }, description: Only cases with an open request for help }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
         - { name: cursor, in: query, schema: { type: string } }
       responses: { "200": { description: Page of cases }, default: { $ref: "#/components/responses/Error" } }
   /admin/cases/{caseId}:
     get: { summary: Everything for the decision except the pictures. Every view is audited, security: [{ adminSession: [] }], responses: { "200": { description: Case for review }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/overview:
+    get:
+      summary: Numbers about the cases that were created in a time, whatever happened to them later
+      security: [{ adminSession: [] }]
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/CaseStatus" } }
+        - { name: from, in: query, schema: { type: string, format: date-time }, description: Created at this time or later }
+        - { name: to, in: query, schema: { type: string, format: date-time }, description: Created before this time }
+        - { name: country, in: query, schema: { type: string }, description: Of the document }
+        - { name: reason, in: query, schema: { $ref: "#/components/schemas/Code" } }
+        - { name: priority, in: query, schema: { type: string, enum: [HIGH, NORMAL, LOW] } }
+        - { name: reviewer, in: query, schema: { type: string }, description: "adm_…, me, or none for cases that nobody has taken" }
+        - { name: workflow, in: query, schema: { type: string } }
+        - { name: call_mode, in: query, schema: { type: string, enum: [guided, voice, video, hybrid] } }
+        - { name: escalated, in: query, schema: { type: boolean } }
+        - { name: help, in: query, schema: { type: boolean }, description: Only cases with an open request for help }
+      responses: { "200": { description: "Cases by status, times, calls and recordings" }, default: { $ref: "#/components/responses/Error" } }
+  /admin/case-filters:
+    get: { summary: What the filters can be set to on this platform, security: [{ adminSession: [] }], responses: { "200": { description: "Reviewers, workflows, reasons and countries" }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/cases/{caseId}/handling:
+    get: { summary: Who looks after a case and whether it was escalated, security: [{ adminSession: [] }], responses: { "200": { description: "assigned_to and escalated, each can be null" }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/cases/{caseId}/assign:
+    post:
+      summary: Give a case to a reviewer. A reviewer can only take one, or give back their own
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [admin_id], properties: { admin_id: { type: [string, "null"], description: "adm_…, me, or null for nobody" } } } } } }
+      responses: { "204": { description: Done }, default: { $ref: "#/components/responses/Error" } }
+  /admin/cases/{caseId}/escalate:
+    post:
+      summary: From now on only a senior reviewer can decide. Null takes it back
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason_code], properties: { reason_code: { type: [string, "null"] } } } } } }
+      responses: { "204": { description: Done }, default: { $ref: "#/components/responses/Error" } }
   /admin/cases/{caseId}/notes:
     post:
       summary: Add an internal note
@@ -330,6 +380,9 @@ paths:
       responses: { "201": { description: Link, content: { application/json: { schema: { type: object, required: [url, expires_at], properties: { url: { type: string, format: uri }, expires_at: { type: string, format: date-time } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /evidence-content/{token}:
     get: { summary: The picture, drawn again from its pixels, security: [{ adminSession: [] }], responses: { "200": { description: Picture, content: { image/jpeg: { schema: { type: string, format: binary } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /verification-cases/{caseId}/report:
+    get: { summary: "The newest report or one version: a recommendation, coded findings and the sentences of a language model, each with the evidence it rests on. Never a decision", security: [{ adminSession: [] }], parameters: [{ name: version, in: query, schema: { type: integer, minimum: 1 } }], responses: { "200": { description: Report }, default: { $ref: "#/components/responses/Error" } } }
+    post: { summary: Make a new version from what is known now, security: [{ adminSession: [] }], responses: { "202": { description: Asked }, default: { $ref: "#/components/responses/Error" } } }
   /verification-cases/{caseId}/recordings:
     get:
       summary: The recorded calls of a case, with the state and hash of each file. Not what is in them
@@ -380,13 +433,87 @@ paths:
     get:
       summary: What was said, in order. The recording has to be open
       security: [{ adminSession: [] }]
-      responses: { "200": { description: Transcript, content: { application/json: { schema: { type: object, required: [lines], properties: { lines: { type: array, items: { type: object, required: [speaker, started_at, ended_at, text, confidence, step], properties: { speaker: { type: string, enum: [user, officer] }, started_at: { type: string, format: date-time }, ended_at: { type: string, format: date-time }, text: { type: string }, confidence: { type: [number, "null"] }, step: { type: [string, "null"] } } } } } } } } }, default: { $ref: "#/components/responses/Error" } }
+      responses: { "200": { description: Transcript, content: { application/json: { schema: { type: object, required: [lines], properties: { lines: { type: array, items: { type: object, required: [id, speaker, started_at, ended_at, text, confidence, step], properties: { id: { type: string }, speaker: { type: string, enum: [user, officer] }, started_at: { type: string, format: date-time }, ended_at: { type: string, format: date-time }, text: { type: string }, confidence: { type: [number, "null"] }, step: { type: [string, "null"] } } } } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /recordings/{recordingId}/parts/{partId}:
     get:
       summary: One file, for a player. The recording has to be open
       description: One `Range` is understood. Every piece is decrypted and checked on its way out; a changed one breaks the answer off.
       security: [{ adminSession: [] }]
       responses: { "200": { description: The whole file, content: { video/mp4: { schema: { type: string, format: binary } }, audio/mp4: { schema: { type: string, format: binary } } } }, "206": { description: The part that was asked for }, default: { $ref: "#/components/responses/Error" } }
+  # ---- Signals and rules
+  /risk-events:
+    post:
+      summary: Something happened to a user. Our rules decide whether it starts a verification or an investigation
+      description: |
+        The answer comes at once, so a withdrawal can wait for it. A repeated `source_event_id` is not worked through again and gets the first answer.
+        A signal proves nothing about a user, and no rule can reject or restrict anyone. Names in `attributes` are your own, for example
+        `withdrawal.amount`; those that begin with `kyc.` are ours: `kyc.verified`, `kyc.open_case`, `kyc.last_status`, `kyc.days_since_approval`.
+      security: [{ signedRequest: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_event_id, external_user_id, type, occurred_at, language]
+              properties:
+                source_event_id: { type: string, maxLength: 128 }
+                external_user_id: { type: string, maxLength: 128 }
+                type: { $ref: "#/components/schemas/Code" }
+                occurred_at: { type: string, format: date-time }
+                language: { $ref: "#/components/schemas/Language" }
+                attributes: { type: object, maxProperties: 60, additionalProperties: { type: [string, number, boolean] } }
+                contact: { type: object, properties: { email: { type: string, format: email } } }
+      responses: { "200": { description: What the rules did, content: { application/json: { schema: { type: object, required: [signal_id, verification_case, investigation], properties: { signal_id: { type: string }, verification_case: { description: The case the user has to complete, oneOf: [{ $ref: "#/components/schemas/Case" }, { type: "null" }] }, investigation: { type: boolean, description: A person on our side looks at it } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /rules:
+    get: { summary: "All rules with their versions, what they did in the last 30 days, and which facts signals have held", security: [{ adminSession: [] }], responses: { "200": { description: Rules, content: { application/json: { schema: { type: object, required: [items, workflows, known], properties: { items: { type: array, items: { $ref: "#/components/schemas/Rule" } }, workflows: { type: array, items: { type: string } }, known: { type: object } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Add a rule
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RuleDefinition" } } } }
+      responses: { "201": { $ref: "#/components/responses/Rule" }, default: { $ref: "#/components/responses/Error" } }
+  /rules/test:
+    post:
+      summary: What a rule would do with a made-up signal or with the real ones of the last days. Changes nothing
+      description: Either `signal` or `days`. At most the latest 1,000 signals are used, with the facts of their time.
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [rule], properties: { rule: { $ref: "#/components/schemas/RuleDefinition" }, signal: { type: object, required: [type, attributes], properties: { type: { $ref: "#/components/schemas/Code" }, attributes: { type: object } } }, days: { type: integer, minimum: 1, maximum: 365 } } } } } }
+      responses: { "200": { description: Result, content: { application/json: { schema: { type: object, required: [checked, more, items], properties: { checked: { type: integer }, more: { type: boolean, description: There were more signals than could be used }, items: { type: array, items: { type: object, required: [outcome, compared, signal_id, external_user_id, type, at] } } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /rules/{ruleId}:
+    post:
+      summary: Save a rule as a new version. `mode` off ends it; nothing is deleted
+      security: [{ adminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, name, mode, priority, signals, condition, cooldown_hours, action]
+              properties:
+                expected_version: { type: integer, minimum: 1 }
+                name: { type: string, maxLength: 80 }
+                mode: { $ref: "#/components/schemas/RuleMode" }
+                priority: { type: integer, minimum: 1, maximum: 1000 }
+                signals: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Code" } }
+                condition: { $ref: "#/components/schemas/Condition" }
+                cooldown_hours: { type: integer, minimum: 0, maximum: 8760 }
+                action: { $ref: "#/components/schemas/RuleAction" }
+      responses: { "200": { $ref: "#/components/responses/Rule" }, default: { $ref: "#/components/responses/Error" } }
+  /rule-runs:
+    get:
+      summary: What the rules did, newest first. `open` shows only what waits for a person
+      security: [{ adminSession: [] }]
+      parameters:
+        - { name: open, in: query, schema: { type: boolean } }
+        - { name: rule_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses: { "200": { description: Runs, content: { application/json: { schema: { type: object, required: [items, next_cursor] } } } }, default: { $ref: "#/components/responses/Error" } }
+  /rule-runs/{runId}/close:
+    post: { summary: Finish an investigation with a note. It changes nothing for the user, security: [{ adminSession: [] }], requestBody: { required: true, content: { application/json: { schema: { type: object, required: [note], properties: { note: { type: string, minLength: 5, maxLength: 4000 } } } } } }, responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } } }
+
+  # ---- Settings
   /admin/settings/declaration:
     get: { summary: The platform's settings for the spoken declaration, security: [{ adminSession: [] }], responses: { "200": { $ref: "#/components/responses/DeclarationSettings" }, default: { $ref: "#/components/responses/Error" } } }
     post:
@@ -398,14 +525,100 @@ paths:
         content: { application/json: { schema: { type: object, required: [required, max_seconds, templates, workflows], properties: { required: { type: boolean }, max_seconds: { type: integer, minimum: 10, maximum: 30 }, templates: { type: object, required: [fa-IR, ar, en, fr], properties: { fa-IR: { type: string, maxLength: 500 }, ar: { type: string, maxLength: 500 }, en: { type: string, maxLength: 500 }, fr: { type: string, maxLength: 500 } } }, workflows: { type: array, maxItems: 20, items: { type: object, required: [workflow_id, required], properties: { workflow_id: { type: string }, required: { type: [boolean, "null"] } } } } } } } }
       responses: { "200": { $ref: "#/components/responses/DeclarationSettings" }, default: { $ref: "#/components/responses/Error" } }
   /admin/settings/speech:
-    get: { summary: Who listens to declarations and who speaks first in calls, security: [{ adminSession: [] }], responses: { "200": { $ref: "#/components/responses/SpeechSettings" }, default: { $ref: "#/components/responses/Error" } } }
+    get: { summary: Who turns declarations into text, security: [{ adminSession: [] }], responses: { "200": { $ref: "#/components/responses/SpeechSettings" }, default: { $ref: "#/components/responses/Error" } } }
     post:
       summary: Save them
       security: [{ adminSession: [] }]
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, required: [declarations, calls_first, elevenlabs_permission, elevenlabs_keep_nothing], properties: { declarations: { type: string, enum: [own, elevenlabs] }, calls_first: { type: [string, "null"], enum: [azure, elevenlabs, null] }, elevenlabs_permission: { type: [string, "null"], minLength: 5, maxLength: 200, description: Where the written permission is filed. Needed as soon as ElevenLabs is chosen for anything }, elevenlabs_keep_nothing: { type: boolean } } } } }
+        content: { application/json: { schema: { type: object, required: [declarations, elevenlabs_permission, elevenlabs_keep_nothing], properties: { declarations: { type: string, enum: [own, elevenlabs] }, elevenlabs_permission: { type: [string, "null"], minLength: 5, maxLength: 200, description: Where the written permission is filed. Needed as soon as ElevenLabs is chosen for anything }, elevenlabs_keep_nothing: { type: boolean } } } } }
       responses: { "200": { $ref: "#/components/responses/SpeechSettings" }, default: { $ref: "#/components/responses/Error" } }
+  /admin/settings/reports:
+    get: { summary: "Who writes the text of reports, and in which language", security: [{ adminSession: [] }], responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Save them. They hold for reports made from now on
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [writer, outside_permission, language], properties: { writer: { type: string, enum: [own, outside, none], description: "outside: another company gets coded findings, never a word of a conversation" }, outside_permission: { type: [string, "null"], minLength: 5, maxLength: 200, description: Where the permission is filed. Needed for outside }, language: { type: string, enum: [fa, ar, en, fr] } } } } } }
+      responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } }
+  /admin/settings/calls:
+    get: { summary: "Kinds of calls, their limits, and recording", security: [{ adminSession: [] }], responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Save them. They hold for calls that start from now on
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [modes, hybrid_starts_with_video, fallback_to_voice, weak_network_seconds, call_minutes, video_minutes, recording], properties: { modes: { type: array, items: { type: string, enum: [guided, voice, video, hybrid] }, description: Always with guided }, hybrid_starts_with_video: { type: boolean }, fallback_to_voice: { type: boolean }, weak_network_seconds: { type: integer, minimum: 3, maximum: 60 }, call_minutes: { type: integer, minimum: 1, maximum: 20 }, video_minutes: { type: integer, minimum: 1, maximum: 20 }, recording: { type: object, required: [mode, required, transcript, quality, retention_days], properties: { mode: { type: string, enum: ["off", audio, video] }, required: { type: boolean }, transcript: { type: boolean }, quality: { type: string, enum: [standard, low] }, retention_days: { type: integer, minimum: 1, maximum: 3650 } } } } } } } }
+      responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } }
+  /admin/settings/providers:
+    get: { summary: "Which services this platform uses, in which order, with which model", security: [{ adminSession: [] }], responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Save them. They hold from the next call and the next check, without a restart
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [language_model, hearing, speaking, answer_tokens, checks], properties: { language_model: { type: array, items: { type: object, required: [provider, model], properties: { provider: { type: string, enum: [google, openai] }, model: { type: [string, "null"] } } } }, hearing: { type: array, items: { type: object, required: [provider, model], properties: { provider: { type: string, enum: [azure, elevenlabs] }, model: { type: [string, "null"] } } } }, speaking: { type: array, items: { type: object, required: [provider, model], properties: { provider: { type: string, enum: [azure, elevenlabs] }, model: { type: [string, "null"] } } } }, answer_tokens: { type: [integer, "null"], minimum: 100, maximum: 4000 }, checks: { type: string, enum: [own, person] } } } } } }
+      responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } }
+  /admin/providers:
+    get: { summary: "Whether each service is set up and answers, and which models, voices and avatars it offers. Never a key", security: [{ adminSession: [] }], responses: { "200": { description: Services }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/providers/check:
+    post:
+      summary: Ask a service now. The worker does it within seconds
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, enum: [google, openai, azure, elevenlabs, liveavatar, engine, media, mail] } } } } } }
+      responses: { "202": { description: Asked }, default: { $ref: "#/components/responses/Error" } }
+  /admin/officers:
+    get: { summary: AI officers, security: [{ adminSession: [] }], responses: { "200": { description: Officers }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Add an officer
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title, active, position, voices, workflows, avatar, manner], properties: { title: { type: string, maxLength: 80 }, active: { type: boolean }, position: { type: integer, minimum: 1, maximum: 1000, description: The lowest that fits the language and the workflow takes the call }, voices: { type: object, minProperties: 1, description: "By language of the call: `name`, `azure` and `elevenlabs` (a voice of the provider, null: as the server is set up), `rate` (0.7 to 1.3)", additionalProperties: { type: object } }, workflows: { type: array, maxItems: 20, items: { type: string }, description: "Empty: every workflow" }, avatar: { type: [string, "null"] }, manner: { type: string, maxLength: 600, description: Tone only. The fixed rules stand above it } } } } } }
+      responses: { "201": { description: Officer }, default: { $ref: "#/components/responses/Error" } }
+  /admin/officers/{officerId}:
+    post:
+      summary: Change an officer. A running call keeps its voice
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [expected_version, title, active, position, voices, workflows, avatar, manner], properties: { expected_version: { type: integer, minimum: 1 }, title: { type: string, maxLength: 80 }, active: { type: boolean }, position: { type: integer, minimum: 1, maximum: 1000, description: The lowest that fits the language and the workflow takes the call }, voices: { type: object, minProperties: 1, description: "By language of the call: `name`, `azure` and `elevenlabs` (a voice of the provider, null: as the server is set up), `rate` (0.7 to 1.3)", additionalProperties: { type: object } }, workflows: { type: array, maxItems: 20, items: { type: string }, description: "Empty: every workflow" }, avatar: { type: [string, "null"] }, manner: { type: string, maxLength: 600, description: Tone only. The fixed rules stand above it } } } } } }
+      responses: { "200": { description: Officer }, default: { $ref: "#/components/responses/Error" } }
+  /admin/costs:
+    get: { summary: "What was used in a time and what it cost, by service, day and case. `missing`: a price is not entered, so the sum is too low", security: [{ adminSession: [] }], parameters: [{ name: from, in: query, required: true, schema: { type: string, format: date-time } }, { name: to, in: query, required: true, schema: { type: string, format: date-time } }], responses: { "200": { description: Costs }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/costs/settings:
+    post:
+      summary: "Currency, budget and fixed costs of a month. A budget only warns"
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [currency, monthly_budget, monthly_fixed], properties: { currency: { type: string, pattern: "^[A-Z]{3}$" }, monthly_budget: { type: [number, "null"], exclusiveMinimum: 0 }, monthly_fixed: { type: [number, "null"], minimum: 0 } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /admin/prices:
+    get: { summary: "Prices as entered, with the amount they are for (`per`)", security: [{ adminSession: [] }], responses: { "200": { description: Prices }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: "Enter a price, or correct the one of the same day"
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [provider, model, unit, price, valid_from], properties: { provider: { type: string, enum: [google, openai, azure, elevenlabs, liveavatar] }, model: { type: [string, "null"], description: "Null: every model without a price of its own" }, unit: { type: string, enum: [LLM_INPUT_TOKENS, LLM_CACHED_TOKENS, LLM_OUTPUT_TOKENS, TTS_CHARACTERS, STT_SECONDS, FACE_SECONDS] }, price: { type: number, minimum: 0, description: "For a million tokens, a thousand characters, an hour of listening, a minute of a face" }, valid_from: { type: string, format: date } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /admin/cases/{caseId}/costs:
+    get: { summary: "What one case has used and cost", security: [{ adminSession: [] }], responses: { "200": { description: Costs }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/staff:
+    get: { summary: "People with an account", security: [{ adminSession: [] }], responses: { "200": { description: Staff }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: "Add a person. The answer holds the password and the authenticator address, once"
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, email, role], properties: { name: { type: string, maxLength: 120 }, email: { type: string, format: email }, role: { type: string, enum: [REVIEWER, SENIOR_REVIEWER, COMPLIANCE, TENANT_ADMIN] } } } } } }
+      responses: { "201": { description: Access }, default: { $ref: "#/components/responses/Error" } }
+  /admin/staff/{adminId}:
+    post:
+      summary: "Change the role, or close and open the account. Signs the person out and gives back their open cases"
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [role, active], properties: { role: { type: string, enum: [REVIEWER, SENIOR_REVIEWER, COMPLIANCE, TENANT_ADMIN] }, active: { type: boolean } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /admin/staff/{adminId}/access:
+    post:
+      summary: "A new password and authenticator, shown once. The old ones stop working"
+      security: [{ adminSession: [] }]
+      responses: { "200": { description: Access }, default: { $ref: "#/components/responses/Error" } }
+  /admin/audit:
+    get: { summary: "The audit log, newest first", security: [{ adminSession: [] }], parameters: [{ name: action, in: query, schema: { type: string } }, { name: admin, in: query, schema: { type: string } }, { name: from, in: query, schema: { type: string, format: date-time } }, { name: to, in: query, schema: { type: string, format: date-time } }, { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }, { name: cursor, in: query, schema: { type: string } }], responses: { "200": { description: Entries }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/audit/filters:
+    get: { summary: "Actions and people that occur in it", security: [{ adminSession: [] }], responses: { "200": { description: Filters }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/audit/check:
+    post:
+      summary: "Work out the chain of hashes again. `broken_at` is null when nothing was changed or removed"
+      security: [{ adminSession: [] }]
+      responses: { "200": { description: Result }, default: { $ref: "#/components/responses/Error" } }
   /admin/webhook-deliveries:
     get: { summary: The latest 100 deliveries, security: [{ adminSession: [] }], responses: { "200": { description: Deliveries }, default: { $ref: "#/components/responses/Error" } } }
   /admin/webhook-deliveries/{deliveryId}/redeliver:
@@ -436,8 +649,9 @@ components:
   responses:
     Case: { description: Case, content: { application/json: { schema: { $ref: "#/components/schemas/Case" } } } }
     DeclarationSettings: { description: Settings, content: { application/json: { schema: { type: object, required: [required, max_seconds, templates, default_templates, workflows], properties: { required: { type: boolean }, max_seconds: { type: integer }, templates: { type: object }, default_templates: { type: object }, workflows: { type: array, items: { type: object } } } } } } }
-    SpeechSettings: { description: Settings, content: { application/json: { schema: { type: object, required: [declarations, calls_first, elevenlabs_permission, elevenlabs_keep_nothing, ready], properties: { declarations: { type: string }, calls_first: { type: [string, "null"] }, elevenlabs_permission: { type: [string, "null"] }, elevenlabs_keep_nothing: { type: boolean }, ready: { type: object, description: What the server is set up for } } } } } }
+    SpeechSettings: { description: Settings, content: { application/json: { schema: { type: object, required: [declarations, elevenlabs_permission, elevenlabs_keep_nothing, ready], properties: { declarations: { type: string }, elevenlabs_permission: { type: [string, "null"] }, elevenlabs_keep_nothing: { type: boolean }, ready: { type: object, description: What the server is set up for } } } } } }
     Session: { description: Session, content: { application/json: { schema: { type: object, required: [id, case_id, status, expires_at], properties: { id: { type: string }, case_id: { type: string }, status: { type: string, enum: [CREATED, ACTIVE, DISCONNECTED, ENDED, EXPIRED, REVOKED] }, expires_at: { type: string, format: date-time } } } } } }
+    Rule: { description: Rule, content: { application/json: { schema: { $ref: "#/components/schemas/Rule" } } } }
     Error:
       description: Error
       content:
@@ -452,7 +666,7 @@ components:
                 properties:
                   code:
                     type: string
-                    enum: [ACCESS_EXPIRED, CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CHALLENGE_EXPIRED, CONSENT_REQUIRED, DATE_INVALID, DECLARATION_EXPIRED, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RANGE_INVALID, RATE_LIMITED, RECORDING_CHANGED, RECORDING_REQUIRED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, TRANSCRIPT_NOT_AGREED, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
+                    enum: [ACCESS_EXPIRED, CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_ESCALATED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CHALLENGE_EXPIRED, CONSENT_REQUIRED, DATE_INVALID, DECLARATION_EXPIRED, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RANGE_INVALID, OWN_ACCOUNT, RATE_LIMITED, RECORDING_CHANGED, RECORDING_REQUIRED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, TRANSCRIPT_NOT_AGREED, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
                   message: { type: string }
                   request_id: { type: string }
                   details: { type: array, items: { type: object } }
@@ -473,6 +687,7 @@ components:
         workflow_id: { type: string, maxLength: 64 }
         language: { $ref: "#/components/schemas/Language" }
         call_mode: { type: string, enum: [video, voice, hybrid, guided], default: guided, description: "The others offer a call beside the steps on the screen. In a video call the officer has a face; in a hybrid call the user may switch it on and off. Each has to be switched on for the platform, otherwise the answer is 422 WORKFLOW_UNSUPPORTED" }
+        priority: { type: string, enum: [LOW, NORMAL, HIGH], default: NORMAL }
         record_calls: { type: boolean, default: true, description: "False keeps recording out of this case, whatever the platform's settings say. True does not switch it on: the settings decide, and then the user" }
         video_declaration: { type: boolean, description: "Whether this case needs the spoken declaration. Left out: as the workflow says, otherwise as the platform's settings say" }
         required_steps: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Code" }, description: "Steps you rely on. 422 when the workflow does not have one of them" }
@@ -485,13 +700,36 @@ components:
             mandatory_verification: { type: boolean, default: true }
             redirect_after_login: { type: boolean, default: true }
             restriction_level: { $ref: "#/components/schemas/RestrictionLevel" }
+    RuleMode: { type: string, enum: ["off", watch, "on"], description: "watch: worked out and written down, and nothing else happens" }
+    Condition:
+      description: Groups can hold groups, five levels deep, with at most 40 comparisons. A fact that was not sent meets no comparison, not even `ne`.
+      oneOf:
+        - { type: object, required: [all], properties: { all: { type: array, minItems: 1, items: { $ref: "#/components/schemas/Condition" } } } }
+        - { type: object, required: [any], properties: { any: { type: array, minItems: 1, items: { $ref: "#/components/schemas/Condition" } } } }
+        - { type: object, required: [fact, op, value], properties: { fact: { type: string }, op: { type: string, enum: [eq, ne, gt, gte, lt, lte, in] }, value: { description: "A number for gt, gte, lt and lte; a list for in" } } }
+    RuleAction:
+      oneOf:
+        - { type: object, required: [type, reason_code], properties: { type: { const: INVESTIGATE }, reason_code: { $ref: "#/components/schemas/Code" } } }
+        - { type: object, required: [type, workflow_id, reason_code, call_mode, due_days, restriction_level, redirect_after_login, send_email, priority], properties: { type: { const: VERIFY }, workflow_id: { type: string }, reason_code: { $ref: "#/components/schemas/Code" }, call_mode: { type: string, enum: [video, voice, hybrid, guided] }, due_days: { type: [integer, "null"], minimum: 1, maximum: 365 }, restriction_level: { $ref: "#/components/schemas/RestrictionLevel" }, redirect_after_login: { type: boolean }, send_email: { type: boolean }, priority: { type: string, enum: [LOW, NORMAL, HIGH] } } }
+    RuleDefinition:
+      type: object
+      required: [name, mode, priority, signals, condition, cooldown_hours, action]
+      properties:
+        name: { type: string, maxLength: 80 }
+        mode: { $ref: "#/components/schemas/RuleMode" }
+        priority: { type: integer, minimum: 1, maximum: 1000, description: The lowest number goes first }
+        signals: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Code" }, description: "Empty: every signal" }
+        condition: { $ref: "#/components/schemas/Condition" }
+        cooldown_hours: { type: integer, minimum: 0, maximum: 8760, description: "After it acted for a user, it leaves that user alone for this long" }
+        action: { $ref: "#/components/schemas/RuleAction" }
+    Rule: { allOf: [{ $ref: "#/components/schemas/RuleDefinition" }, { type: object, required: [id, version], properties: { id: { type: string }, version: { type: integer } } }] }
     StatusView:
       type: object
       required: [case_id, status, case_version, updated_at]
       properties: { case_id: { type: string }, status: { $ref: "#/components/schemas/CaseStatus" }, case_version: { type: integer }, updated_at: { type: string, format: date-time } }
     Case:
       type: object
-      required: [case_id, status, case_version, updated_at, external_user_id, reason_code, workflow_id, workflow_version, language, due_at, created_at, steps]
+      required: [case_id, status, case_version, updated_at, external_user_id, reason_code, workflow_id, workflow_version, language, priority, due_at, created_at, steps]
       properties:
         case_id: { type: string }
         status: { $ref: "#/components/schemas/CaseStatus" }
@@ -502,6 +740,7 @@ components:
         workflow_id: { type: string }
         workflow_version: { type: integer }
         language: { $ref: "#/components/schemas/Language" }
+        priority: { type: string, enum: [LOW, NORMAL, HIGH] }
         due_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
         steps: { type: array, items: { type: object, required: [id, type, status, attempts], properties: { id: { type: string }, type: { $ref: "#/components/schemas/StepType" }, status: { $ref: "#/components/schemas/StepStatus" }, attempts: { type: integer } } } }

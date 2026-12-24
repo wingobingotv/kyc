@@ -4,7 +4,7 @@ import {
   canTransition, EVENT_FOR_STATUS, HANDED_OVER, OPEN_STATUSES, readyToApprove, REPEATABLE_STEPS, stepsToReopen, USER_STATUSES,
   type CaseStatus, type StepType, type WorkflowDefinition,
 } from "../domain/workflow.js";
-import type { CallSettings, Case, ExternalUser, Step, Tenant, WorkflowVersion } from "../gen/client.js";
+import type { CallSettings, Case, CasePriority, ExternalUser, Step, Tenant, WorkflowVersion } from "../gen/client.js";
 import { PERSON_KINDS } from "./evidence.js";
 import { queueNotification } from "./notifications.js";
 import { audit, timeline, type Actor } from "./records.js";
@@ -83,6 +83,7 @@ export interface CreateCaseInput {
   video_declaration?: boolean;
   required_steps?: string[];
   due_at?: Date;
+  priority?: CasePriority;
   contact?: { email?: string };
   notification_policy?: { send_email?: boolean };
   external_account_policy?: { mandatory_verification?: boolean; redirect_after_login?: boolean; restriction_level?: string };
@@ -125,7 +126,7 @@ export async function createCase(app: App, tx: Tx, tenant: Tenant, input: Create
       id, tenantId: tenant.id, externalUserId: user.id, workflowVersionId: version.id, workflowKey: workflow.key,
       reasonCode: input.reason_code, language: input.language, callMode: input.call_mode, recordCalls: input.record_calls, dueAt: input.due_at ?? null,
       mandatory: policy.mandatory_verification ?? true, redirectAfterLogin: policy.redirect_after_login ?? true,
-      restrictionLevel: policy.restriction_level ?? "NONE", sendEmail: input.notification_policy?.send_email ?? true,
+      restrictionLevel: policy.restriction_level ?? "NONE", priority: input.priority ?? "NORMAL", sendEmail: input.notification_policy?.send_email ?? true,
       createdAt: app.now(), updatedAt: app.now(),
       steps: { create: definition.steps.map((s, position) => ({ id: uuid(), type: s.type, position, maxAttempts: s.maxAttempts, ...(s.type === "VIDEO_DECLARATION" && !declaration ? { status: "NOT_APPLICABLE" as const } : {}) })) },
     },
@@ -142,11 +143,19 @@ function expectVersion(c: FullCase, expected: number): void {
   if (c.version !== expected) throw new ApiError(409, "VERSION_CONFLICT", "The case has changed. Load it again.");
 }
 
+/** An escalated case is for a senior reviewer, also when someone still has the old page open. */
+async function expectSenior(tx: Tx, c: FullCase, actor: Actor): Promise<void> {
+  if (!c.escalatedAt) return;
+  const admin = actor.id ? await tx.admin.findUnique({ where: { id: actor.id } }) : null;
+  if (admin?.role !== "SENIOR_REVIEWER") throw new ApiError(409, "CASE_ESCALATED", "The case was escalated. A senior reviewer decides.");
+}
+
 /** Approve or reject. Reachable only with an administrator session; the state machine refuses every other actor as well. */
 export async function decide(app: App, tx: Tx, tenant: Tenant, id: string, decision: "APPROVED" | "REJECTED", input: { expected_version: number; reason_code: string }, actor: Actor): Promise<FullCase> {
   const c = await lockCase(tx, id);
   if (c.status !== "UNDER_REVIEW") throw new ApiError(409, "CASE_NOT_REVIEWABLE", "The case is not under review.");
   expectVersion(c, input.expected_version);
+  await expectSenior(tx, c, actor);
   if (decision === "APPROVED" && !readyToApprove(c.steps)) throw new ApiError(409, "CASE_INCOMPLETE", "A required step is not finished.");
   const next = await transition(app, tx, tenant, c, decision, actor, { decidedAt: app.now(), decidedById: actor.id, decisionReason: input.reason_code }, { reason_code: input.reason_code });
   await scheduleDeletion(app, tx, tenant, next);
@@ -175,6 +184,7 @@ export async function requestResubmission(
   const c = await lockCase(tx, id);
   if (c.status !== "UNDER_REVIEW") throw new ApiError(409, "CASE_NOT_REVIEWABLE", "The case is not under review.");
   expectVersion(c, input.expected_version);
+  await expectSenior(tx, c, actor);
   const reasons = new Map(input.steps.map((s) => [s.type, s.reason_code]));
   const wrong = input.steps.filter((s) => {
     const step = c.steps.find((x) => x.type === s.type);
@@ -248,6 +258,7 @@ export function caseView(c: FullCase): object {
     workflow_id: c.workflowKey,
     workflow_version: c.workflowVersion.version,
     language: c.language,
+    priority: c.priority,
     due_at: c.dueAt?.toISOString() ?? null,
     created_at: c.createdAt.toISOString(),
     steps: c.steps.map((s) => ({ id: publicId("step", s.id), type: s.type, status: s.status, attempts: s.attempts })),

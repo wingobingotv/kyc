@@ -88,7 +88,7 @@ describe("what the officer can do", () => {
       if (status !== 401 && !spec.access.includes("public")) open.push(`${spec.method} ${spec.path}`);
       w.advance(1000);
     }
-    expect(open.sort()).toEqual(["GET /officer/call", "POST /officer/call/joined", "POST /officer/call/left", "POST /officer/face", "POST /officer/face/ended", "POST /officer/tools", "POST /officer/transcript"]);
+    expect(open.sort()).toEqual(["GET /officer/call", "GET /officer/setup", "POST /officer/call/joined", "POST /officer/call/left", "POST /officer/face", "POST /officer/face/ended", "POST /officer/tools", "POST /officer/transcript", "POST /officer/usage"]);
   });
 
   it("is not reachable from outside, even with a valid credential", async () => {
@@ -149,7 +149,7 @@ describe("what the officer can do", () => {
     await person.complete({ until: "VIDEO_DECLARATION" });
     await start(person);
     const officer = newest();
-    expect((await officer.call("GET", "/v1/officer/call")).body).toMatchObject({ speech_first: null, declaration: null, step: { type: "VIDEO_DECLARATION" } });
+    expect((await officer.call("GET", "/v1/officer/call")).body).toMatchObject({ declaration: null, step: { type: "VIDEO_DECLARATION" } });
     const begun = (await person.post(`/v1/me/steps/${(await person.step()).id}/declaration`, { consent: true, language: "fa-IR" })).body;
     const code = [.../\d{6}/.exec(begun.text)![0]].join(" ");
     const { declaration } = (await officer.call("GET", "/v1/officer/call")).body;

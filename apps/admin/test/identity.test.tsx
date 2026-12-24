@@ -14,6 +14,7 @@ import type { CaseSummary, CheckResult, EvidenceItem, Me, SpokenDeclaration } fr
 
 let me: Me;
 vi.mock("../src/components/Shell", () => ({ useMe: () => me, usePageTitle: () => undefined }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/settings" }));
 
 let root: Root;
 let page: HTMLElement;
@@ -22,7 +23,7 @@ let answers: Record<string, () => Response>;
 const TEMPLATE = "I, {name}, confirm that this {platform} account is mine. My code is {code}.";
 const templates = { "fa-IR": TEMPLATE, ar: TEMPLATE, en: TEMPLATE, fr: TEMPLATE };
 const declaration: DeclarationSettings = { required: true, max_seconds: 30, templates, default_templates: templates, workflows: [{ workflow_id: "standard_identity_verification", required: null }] };
-const speech: SpeechSettings = { declarations: "own", calls_first: null, elevenlabs_permission: null, elevenlabs_keep_nothing: true, ready: { own: true, elevenlabs: false } };
+const speech: SpeechSettings = { declarations: "own", elevenlabs_permission: null, elevenlabs_keep_nothing: true, ready: { own: true, elevenlabs: false } };
 
 const draw = (what: ReactNode): Promise<void> => act(async () => {
   root.render(<Providers origin="https://api.test" language="en" chosen theme="">{what}</Providers>);
@@ -86,7 +87,7 @@ it("asks where the permission is filed before another company may listen, and sa
   await type(permission(), " Email of 2026-12-20 ");
   answers["POST /admin/settings/speech"] = () => Response.json(speech);
   await press("Save", 1);
-  expect(asked.at(-1)!.body).toEqual({ declarations: "elevenlabs", calls_first: null, elevenlabs_permission: "Email of 2026-12-20", elevenlabs_keep_nothing: true });
+  expect(asked.at(-1)!.body).toEqual({ declarations: "elevenlabs", elevenlabs_permission: "Email of 2026-12-20", elevenlabs_keep_nothing: true });
 });
 
 it("keeps the settings from everybody else", async () => {
@@ -97,7 +98,7 @@ it("keeps the settings from everybody else", async () => {
 });
 
 const step = (type: string, status: string, code: string | null = null): CaseSummary["steps"][number] => ({ id: type, type, status, attempts: 0, code });
-const summary = (status: string, steps: CaseSummary["steps"]): CaseSummary => ({ case_id: "ver_1", case_version: 4, status, external_user_id: "u", reason_code: "R", created_at: "", due_at: null, steps });
+const summary = (status: string, steps: CaseSummary["steps"]): CaseSummary => ({ case_id: "ver_1", case_version: 4, status, external_user_id: "u", reason_code: "R", priority: "NORMAL", created_at: "", due_at: null, steps });
 it("switches the declaration for one case only", async () => {
   await draw(<Actions c={summary("IN_PROGRESS", [step("VIDEO_DECLARATION", "PENDING")])} onDone={() => undefined} />);
   await press("Drop the declaration");
@@ -124,7 +125,7 @@ it("plays a video, and shows a picture as a picture", async () => {
 });
 
 it("shows what was found with its number, and what was heard beside the sentence", async () => {
-  const result: CheckResult = { step: "FACE_MATCHING", subject: "DOCUMENT:SELFIE", evidence_ids: [], verdict: "INCONCLUSIVE", score: 0.3149, engine: "kyc-engine", engine_version: "1", model_version: "auraface", threshold_version: "2026-12-24", quality: { eyes_first: 61.04 }, codes: ["NOT_CLEAR"], at: "2026-12-24T10:00:00Z" };
+  const result: CheckResult = { id: "res_1", step: "FACE_MATCHING", subject: "DOCUMENT:SELFIE", evidence_ids: [], verdict: "INCONCLUSIVE", score: 0.3149, engine: "kyc-engine", engine_version: "1", model_version: "auraface", threshold_version: "2026-12-24", quality: { eyes_first: 61.04 }, codes: ["NOT_CLEAR"], at: "2026-12-24T10:00:00Z" };
   const spoken: SpokenDeclaration = { id: "d", language: "en", evidence_id: "b", received_at: "2026-12-24T10:00:00Z", checked_at: "2026-12-24T10:00:09Z", seconds: 9.4, text: "I, Test Person", heard: "I test a person", heard_by: "whisper", confidence: 0.81, code_heard: true, name_heard: false, sentence_heard: null };
   await draw(<><Results items={[result]} /><Declarations items={[spoken]} /></>);
   for (const text of ["Document photo and face photo", "No clear result", "0.31", "compare the faces yourself", "2026-12-24", "I, Test Person", "I test a person", "% certain", "Code: heard", "Name: not clearly heard", "Whole sentence: not checked"]) expect(page.textContent).toContain(text);

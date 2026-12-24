@@ -13,8 +13,8 @@ const recording: Recording = {
   parts: [part("part_call", "CALL", 0, 60), part("part_face", "FACE", 20, 10)],
 };
 const lines = [
-  { speaker: "officer", started_at: at(2), ended_at: at(4), text: "سلام، من یک دستیار هوش مصنوعی هستم.", confidence: null, step: null },
-  { speaker: "user", started_at: at(22), ended_at: at(24), text: "سلام", confidence: 0.4, step: null },
+  { id: "line_1", speaker: "officer", started_at: at(2), ended_at: at(4), text: "سلام، من یک دستیار هوش مصنوعی هستم.", confidence: null, step: null },
+  { id: "line_2", speaker: "user", started_at: at(22), ended_at: at(24), text: "سلام", confidence: 0.4, step: null },
 ];
 const timeline = [
   { at: at(25), type: "step.done", actor: "user", data: {} },

@@ -5,7 +5,9 @@ import { currentUserStep, isDone } from "../domain/workflow.js";
 import type { Call, Recording, Session, Tenant } from "../gen/client.js";
 import { callSettings, definitionOf, loadCase, lockCase } from "./cases.js";
 import { callAvailable, CONSENT_VERSION, requestSupport, videoOffer, type UserContext } from "./journey.js";
-import { sentenceToRead, speechSettings } from "./declarations.js";
+import { sentenceToRead } from "./declarations.js";
+import { officerFor, type OfficerVoice } from "./officers.js";
+import { providerSettings, providerView } from "./providers.js";
 import { followRecorders, recordingOffer, recordingSettings, startRecorder } from "./recordings.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
 
@@ -13,6 +15,7 @@ import { audit, ENGINE, timeline, type Actor } from "./records.js";
 const CALLS_PER_DAY = 10;
 /** Each time the face is shown the provider starts a new session. */
 const FACES_PER_CALL = 5;
+const LATE_MS = 5 * 60_000;
 const OPEN = ["STARTING", "ACTIVE"] as const;
 const OFFICER: Actor = { type: "officer", id: null };
 export const END_REASONS = ["USER", "USER_LEFT", "OFFICER", "CASE_FINISHED", "TIME_LIMIT", "PROVIDER_FAILURE"] as const;
@@ -71,7 +74,7 @@ export async function startCall(app: App, user: UserContext, language: string, r
     await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: "VOICE_CALL", textVersion: CONSENT_VERSION, language, accepted: true, createdAt: app.now() } });
     if (offer) await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: "CALL_RECORDING", textVersion: `${CONSENT_VERSION}/${offer.terms}`, language, accepted: recording !== null, createdAt: app.now() } });
     const created = await tx.call.create({
-      data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, sessionId: user.session.id, language, tokenHash: new Uint8Array(hash), expiresAt: new Date(app.now().getTime() + settings.callMinutes * 60_000), createdAt: app.now() },
+      data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, sessionId: user.session.id, officerId: (await officerFor(tx, language, c.workflowKey))?.id ?? null, language, tokenHash: new Uint8Array(hash), expiresAt: new Date(app.now().getTime() + settings.callMinutes * 60_000), createdAt: app.now() },
     });
     await timeline(app, tx, user.tenant.id, c.id, "call.started", { type: "user", id: null });
     await audit(app, tx, { tenantId: user.tenant.id, actor: { type: "user", id: null }, action: "call.start", targetType: "call", targetId: roomOf(created), caseId: c.id, data: { consent: CONSENT_VERSION, recording } });
@@ -168,11 +171,14 @@ export async function faceEnded(app: App, { call }: OfficerContext, number: numb
 }
 
 /** The officer's credential dies with the call and with the user's session, whichever ends first. */
-export async function findOfficer(app: App, token: string): Promise<OfficerContext | null> {
+export async function findOfficer(app: App, token: string, late = false): Promise<OfficerContext | null> {
   const row = await asPlatform(app, (tx) => tx.call.findUnique({
     where: { tokenHash: new Uint8Array(sha256(token)) }, include: { session: true, case: { include: { externalUser: { include: { tenant: true } } } } },
   }));
-  if (!row || !(OPEN as readonly string[]).includes(row.status) || row.expiresAt <= app.now()) return null;
+  if (!row) return null;
+  // What a call used is counted when it is over. For that, and only that, the credential is good a little longer.
+  if (late) return !row.endedAt || app.now().getTime() - row.endedAt.getTime() < LATE_MS ? { call: row, session: row.session, tenant: row.case.externalUser.tenant } : null;
+  if (!(OPEN as readonly string[]).includes(row.status) || row.expiresAt <= app.now()) return null;
   if (row.session.status !== "ACTIVE" || row.session.expiresAt <= app.now()) return null;
   return { call: row, session: row.session, tenant: row.case.externalUser.tenant };
 }
@@ -198,10 +204,20 @@ async function situation(app: App, tx: Tx, tenant: Tenant, call: Call): Promise<
 
 /** Asked every second or two during a call. The screen is the user's, so this is how the officer sees what happened there. */
 export async function officerView(app: App, { call, tenant }: OfficerContext): Promise<object> {
-  const { now, settings, speech } = await forTenant(app, tenant.id, async (tx) => ({ now: await situation(app, tx, tenant, call), speech: await speechSettings(tx, tenant.id), settings: await callSettings(tx, tenant.id) }));
+  const { now, settings } = await forTenant(app, tenant.id, async (tx) => ({ now: await situation(app, tx, tenant, call), settings: await callSettings(tx, tenant.id) }));
   const face = call.faceSince ? { number: call.faceNumber, ends_at: new Date(call.faceSince.getTime() + (settings.videoMinutes * 60 - call.faceSeconds) * 1000).toISOString() } : null;
   const recording = await recordingOf(app, call);
-  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), speech_first: speech.callsFirst, recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face };
+  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face };
+}
+
+/** Asked once, before the first word: who speaks, with which voice and through which services. Holds no key and nothing about the user. */
+export async function officerSetup(app: App, { call, tenant }: OfficerContext): Promise<object> {
+  return forTenant(app, tenant.id, async (tx) => {
+    const { language_model, hearing, speaking, answer_tokens } = providerView(await providerSettings(tx, tenant.id));
+    const officer = call.officerId ? await tx.officer.findUnique({ where: { id: call.officerId } }) : null;
+    const voice = officer && (officer.voices as unknown as Record<string, OfficerVoice>)[call.language];
+    return { language_model, hearing, speaking, answer_tokens, officer: officer && voice ? { ...voice, avatar: officer.avatar, manner: officer.manner } : null };
+  });
 }
 
 export async function officerJoined(app: App, { call, tenant }: OfficerContext): Promise<void> {

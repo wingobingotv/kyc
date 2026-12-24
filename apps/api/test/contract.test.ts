@@ -6,7 +6,7 @@ import { routes } from "../src/http/routes.js";
 import { World } from "./harness.js";
 
 interface Schema { $ref?: string; type?: string; required?: string[]; properties?: Record<string, Schema>; items?: Schema; enum?: string[] }
-interface Operation { security: Record<string, never[]>[]; parameters?: { name: string }[]; requestBody?: { $ref?: string; content?: Record<string, { schema: Schema }> }; responses: Record<string, { $ref?: string; content?: Record<string, { schema: Schema }> }> }
+interface Operation { security: Record<string, never[]>[]; parameters?: { name: string; required?: boolean }[]; requestBody?: { $ref?: string; content?: Record<string, { schema: Schema }> }; responses: Record<string, { $ref?: string; content?: Record<string, { schema: Schema }> }> }
 const doc = parse(readFileSync(new URL("../../../docs/openapi.yaml", import.meta.url), "utf8")) as { paths: Record<string, Record<string, Operation>>; components: unknown };
 const SCHEME: Record<string, string> = { platform: "signedRequest", admin: "adminSession", user: "userSession", officer: "officerCall" };
 
@@ -52,7 +52,7 @@ describe("docs/openapi.yaml", () => {
       const body = operation(r).requestBody;
       const json = body && resolve(body).content?.["application/json"];
       expect([r.path, json ? fields(json.schema).sort() : []]).toEqual([r.path, r.body ? joiFields(r.body.describe() as Described).sort() : []]);
-      expect([r.path, (operation(r).parameters ?? []).map((p) => `.${p.name}`).sort()]).toEqual([r.path, r.query ? joiFields(r.query.describe() as Described).sort() : []]);
+      expect([r.path, (operation(r).parameters ?? []).map((p) => `.${p.name}${p.required ? "!" : ""}`).sort()]).toEqual([r.path, r.query ? joiFields(r.query.describe() as Described).sort() : []]);
       expect([r.path, Boolean(body && resolve(body).content?.["application/octet-stream"])]).toEqual([r.path, Boolean(r.binary)]);
     }
   });

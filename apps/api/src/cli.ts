@@ -1,12 +1,12 @@
-import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { bootstrap } from "./bootstrap.js";
 import { asPlatform } from "./core/app.js";
-import { base32 } from "./core/crypto.js";
 import type { AdminRole } from "./gen/client.js";
 import { createAdmin } from "./services/admins.js";
-import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallSettings, setRecordingSettings, type CallSettingsInput } from "./services/tenants.js";
+import { newAccess } from "./services/staff.js";
+import type { CallSettingsInput } from "./services/settings.js";
+import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallSettings, setRecordingSettings } from "./services/tenants.js";
 
 const USAGE = `
   tenant:create  --slug s --name n --login-url u --support-url u --return-origin o
@@ -88,10 +88,9 @@ try {
       const slug = need("slug");
       const email = need("email");
       const tenant = await asPlatform(app, (tx) => tx.tenant.findUniqueOrThrow({ where: { slug } }));
-      const password = randomBytes(15).toString("base64url");
-      const secret = randomBytes(20);
-      await createAdmin(app, tenant, { email, name: need("name"), role: role as AdminRole, password }, secret);
-      say(`Shown once, stored nowhere:\n  password: ${password}\n  authenticator: otpauth://totp/WingoBingo%20KYC:${encodeURIComponent(email)}?secret=${base32(secret)}&issuer=WingoBingo%20KYC`);
+      const { access, secret } = newAccess(email);
+      await createAdmin(app, tenant, { email, name: need("name"), role: role as AdminRole, password: access.password }, secret);
+      say(`Shown once, stored nowhere:\n  password: ${access.password}\n  authenticator: ${access.authenticator}`);
       break;
     }
     default:

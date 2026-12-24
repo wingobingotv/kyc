@@ -4,18 +4,29 @@ import Joi from "joi";
 import { asPlatform, forTenant, notFound, publicId, readId, type App } from "../core/app.js";
 import { sha256 } from "../core/crypto.js";
 import type { DocumentDetails } from "../domain/document.js";
+import type { AdminRole } from "../gen/client.js";
 import { OFFICER_TOOLS, SUPPORT_KINDS, TOPICS } from "../domain/officer.js";
+import { FACT_NAME, RULE_MODES, type RuleDefinition } from "../domain/rules.js";
 import { OPEN_STATUSES } from "../domain/workflow.js";
-import { addNote, handleSupport, MAY, queue, redeliver, reviewView, signIn, signOut, type QueueQuery } from "../services/admins.js";
+import { addNote, handleSupport, MAY, redeliver, reviewView, signIn, signOut } from "../services/admins.js";
 import * as calls from "../services/calls.js";
 import { cancelCase, caseView, createCase, decide, extendCase, loadCase, requestResubmission, statusView, type CreateCaseInput } from "../services/cases.js";
 import { LANGUAGES, type Language } from "../domain/declaration.js";
 import * as declarations from "../services/declarations.js";
+import * as desk from "../services/desk.js";
 import { evidenceView, grantAccess, MAX_UPLOAD_BYTES, readObject, renderForReview, useAccess } from "../services/evidence.js";
 import * as journey from "../services/journey.js";
 import { nextChallenge, submitMovement } from "../services/liveness.js";
 import * as recordings from "../services/recordings.js";
-import { declarationView, saveDeclaration, saveSpeech, speechView, type DeclarationInput, type SpeechInput } from "../services/settings.js";
+import { closeRun, listRules, listRuns, receiveSignal, saveRule, tryRule, type RunQuery, type SignalInput, type TrialInput } from "../services/rules.js";
+import { listOfficers, saveOfficer, type OfficerDefinition } from "../services/officers.js";
+import { PROVIDERS, type Provider } from "../adapters/providers.js";
+import { askForCheck, LANGUAGE_MODELS, providerSettings, providerStatus, providerView, saveProviders, SPEECH, type ProviderInput } from "../services/providers.js";
+import { callsView, declarationView, saveCalls, saveDeclaration, saveSpeech, speechView, type CallsInput, type DeclarationInput, type SpeechInput } from "../services/settings.js";
+import { caseCosts, costs, listPrices, PER, PRICED, saveCostSettings, savePrice, type CostInput, type PriceInput } from "../services/costs.js";
+import { addStaff, auditFilters, auditLog, changeStaff, checkAudit, listStaff, renewAccess, type AuditQuery } from "../services/staff.js";
+import { askForReport, reportOf, reportSettings, reportSettingsView, saveReportSettings, type ReportInput } from "../services/reports.js";
+import { saveUsage, UNITS, type UsageItem } from "../services/usage.js";
 import { createSession, exchangeGrant, revokeSession, sessionView } from "../services/sessions.js";
 import { ADMIN_COOKIE, USER_COOKIE, type Caller, type RouteSpec, type TenantCaller } from "./route.js";
 
@@ -24,14 +35,47 @@ const code = Joi.string().pattern(/^[A-Z][A-Z0-9_]{1,63}$/);
 const language = Joi.string().valid("fa-IR", "ar", "en", "fr");
 const version = Joi.number().integer().min(1).required();
 const decision = Joi.object({ expected_version: version, reason_code: code.required() });
+const callMode = Joi.string().valid("video", "voice", "hybrid", "guided");
+const restriction = Joi.string().valid("NONE", "NOTIFY_ONLY", "WITHDRAWAL_BLOCKED", "FINANCIAL_BLOCKED", "GAMEPLAY_BLOCKED", "RESTRICTED_ACCESS");
+const priority = Joi.string().valid("LOW", "NORMAL", "HIGH");
 const page = Joi.object({
   status: Joi.string().valid(...OPEN_STATUSES, "APPROVED", "REJECTED", "EXPIRED", "CANCELLED"),
   updated_since: Joi.date().iso(),
   limit: Joi.number().integer().min(1).max(100).default(50),
   cursor: Joi.string().max(64),
 });
+/** Cases of a time, a country, a reviewer and so on: for the list and for its numbers. */
+const caseFilter = {
+  status: page.extract("status"), from: Joi.date().iso(), to: Joi.date().iso(), country: Joi.string().pattern(/^[A-Z]{2,3}$/), reason: code, priority, reviewer: Joi.string().max(64), workflow: text(64), call_mode: callMode, escalated: Joi.boolean(), help: Joi.boolean(),
+};
 interface Page { status?: never; updated_since?: Date; limit: number; cursor?: string }
 type Decision = { expected_version: number; reason_code: string };
+
+const facts = Joi.object().pattern(FACT_NAME, Joi.alternatives(Joi.string().max(200).allow(""), Joi.number(), Joi.boolean())).max(60);
+const rule = {
+  name: text(80).required(), mode: Joi.string().valid(...RULE_MODES).required(), priority: Joi.number().integer().min(1).max(1000).required(),
+  signals: Joi.array().max(20).unique().items(code).required(),
+  // Looked at closely by conditionProblem, which can follow its nesting.
+  condition: Joi.object().unknown(true).required(),
+  cooldown_hours: Joi.number().integer().min(0).max(24 * 365).required(),
+  action: Joi.alternatives().conditional(Joi.object({ type: "INVESTIGATE" }).unknown(true), {
+    then: Joi.object({ type: Joi.string().required(), reason_code: code.required() }),
+    otherwise: Joi.object({
+      type: Joi.string().valid("VERIFY").required(), workflow_id: text(64).required(), reason_code: code.required(), call_mode: callMode.required(), due_days: Joi.number().integer().min(1).max(365).allow(null).required(),
+      restriction_level: restriction.required(), redirect_after_login: Joi.boolean().required(), send_email: Joi.boolean().required(), priority: priority.required(),
+    }),
+  }).required(),
+};
+
+const adminRole = Joi.string().valid("REVIEWER", "SENIOR_REVIEWER", "COMPLIANCE", "TENANT_ADMIN").required();
+/** The name of a model, a voice or an avatar at a provider. It becomes part of requests, so nothing else may stand in it. */
+const theirId = Joi.string().pattern(/^[\w.:/-]{1,120}$/).allow(null).required();
+const choices = (names: readonly string[]): Joi.ArraySchema => Joi.array().max(names.length).unique("provider").items(Joi.object({ provider: Joi.string().valid(...names).required(), model: theirId })).required();
+const officer = {
+  title: text(80).required(), active: Joi.boolean().required(), position: Joi.number().integer().min(1).max(1000).required(),
+  voices: Joi.object().min(1).required().pattern(language, Joi.object({ name: text(40).pattern(/^[\p{L}\p{M}\u200c .'’-]+$/u).required(), azure: theirId, elevenlabs: theirId, rate: Joi.number().min(0.7).max(1.3).required() })),
+  workflows: Joi.array().max(20).unique().items(text(64)).required(), avatar: theirId, manner: Joi.string().trim().max(600).allow("").required(),
+};
 
 /** Routes that need a tenant never include "public" in `access`, so this cannot fail there. */
 function tenantOf(caller: Caller): TenantCaller {
@@ -60,13 +104,15 @@ export function routes(app: App): RouteSpec[] {
   return [
     // ---- Platform and reviewers: cases
     define<CreateCaseInput>({
-      method: "POST", path: "/verification-cases", access: ["platform"],
+      // Reviewers cannot start one: who is checked is not up to the person who checks.
+      method: "POST", path: "/verification-cases", access: ["platform", "admin"], roles: MAY.operate,
       body: Joi.object({
         external_user_id: text(128).required(),
         reason_code: code.required(),
         workflow_id: text(64).required(),
         language: language.required(),
-        call_mode: Joi.string().valid("video", "voice", "hybrid", "guided").default("guided"),
+        call_mode: callMode.default("guided"),
+        priority: priority.default("NORMAL"),
         record_calls: Joi.boolean().default(true),
         video_declaration: Joi.boolean(),
         required_steps: Joi.array().items(code).max(20),
@@ -76,7 +122,7 @@ export function routes(app: App): RouteSpec[] {
         external_account_policy: Joi.object({
           mandatory_verification: Joi.boolean(),
           redirect_after_login: Joi.boolean(),
-          restriction_level: Joi.string().valid("NONE", "NOTIFY_ONLY", "WITHDRAWAL_BLOCKED", "FINANCIAL_BLOCKED", "GAMEPLAY_BLOCKED", "RESTRICTED_ACCESS"),
+          restriction_level: restriction,
         }),
       }),
       handler: async ({ caller, body }) => {
@@ -335,6 +381,20 @@ export function routes(app: App): RouteSpec[] {
       handler: async ({ caller }) => ({ status: 200, body: await calls.officerView(app, officerOf(caller)) }),
     }),
     define({
+      method: "GET", path: "/officer/setup", access: ["officer"],
+      handler: async ({ caller }) => ({ status: 200, body: await calls.officerSetup(app, officerOf(caller)) }),
+    }),
+    define<{ items: UsageItem[] }>({
+      method: "POST", path: "/officer/usage", access: ["officer"], late: true,
+      body: Joi.object({
+        items: Joi.array().min(1).max(50).required().items(Joi.object({ provider: text(60).required(), model: text(120).required(), unit: Joi.string().valid(...UNITS).required(), amount: Joi.number().min(0).max(1e9).required() })),
+      }),
+      handler: async ({ caller, body }) => {
+        await saveUsage(app, officerOf(caller), body.items);
+        return { status: 204 };
+      },
+    }),
+    define({
       method: "POST", path: "/officer/call/joined", access: ["officer"],
       handler: async ({ caller }) => {
         await calls.officerJoined(app, officerOf(caller));
@@ -410,10 +470,38 @@ export function routes(app: App): RouteSpec[] {
         return { status: 200, body: { name: admin.name, role: admin.role, platform: tenant.name, may } };
       },
     }),
-    define<unknown, QueueQuery>({
+    define<unknown, desk.QueueQuery>({
       method: "GET", path: "/admin/cases", access: ["admin"], roles: MAY.read,
-      query: page.keys({ help: Joi.boolean(), updated_since: Joi.forbidden() }),
-      handler: async ({ caller, query }) => ({ status: 200, body: await inTenant(caller, (tx) => queue(tx, query)) }),
+      query: Joi.object({ ...caseFilter, limit: page.extract("limit"), cursor: page.extract("cursor") }),
+      handler: async ({ caller, query }) => ({ status: 200, body: await inTenant(caller, (tx) => desk.queue(tx, adminOf(caller).admin, query)) }),
+    }),
+    define<unknown, desk.CaseFilter>({
+      method: "GET", path: "/admin/overview", access: ["admin"], roles: MAY.read, query: Joi.object(caseFilter),
+      handler: async ({ caller, query }) => ({ status: 200, body: await inTenant(caller, (tx) => desk.overview(app, tx, adminOf(caller).admin, query)) }),
+    }),
+    define({
+      method: "GET", path: "/admin/case-filters", access: ["admin"], roles: MAY.read,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => desk.filterOptions(tx)) }),
+    }),
+    define({
+      method: "GET", path: "/admin/cases/{caseId}/handling", access: ["admin"], roles: MAY.read,
+      handler: async ({ caller, params }) => ({ status: 200, body: await inTenant(caller, (tx) => desk.handling(tx, adminOf(caller).admin, caseId(params))) }),
+    }),
+    define<{ admin_id: string | null }>({
+      method: "POST", path: "/admin/cases/{caseId}/assign", access: ["admin"], roles: [...new Set([...MAY.decide, ...MAY.operate])], body: Joi.object({ admin_id: Joi.string().max(64).allow(null).required() }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, admin, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => desk.assign(app, tx, tenant, admin, caseId(params), body.admin_id, actor));
+        return { status: 204 };
+      },
+    }),
+    define<{ reason_code: string | null }>({
+      method: "POST", path: "/admin/cases/{caseId}/escalate", access: ["admin"], roles: MAY.decide, body: Joi.object({ reason_code: code.allow(null).required() }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, admin, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => desk.escalate(app, tx, tenant, admin, caseId(params), body.reason_code, actor));
+        return { status: 204 };
+      },
     }),
     define({
       method: "POST", path: "/admin/support-requests/{supportRequestId}/handled", access: ["admin"], roles: MAY.openEvidence,
@@ -460,6 +548,21 @@ export function routes(app: App): RouteSpec[] {
         return { status: 200, image: await renderForReview(data) };
       },
     }),
+    define<unknown, { version?: number }>({
+      method: "GET", path: "/verification-cases/{caseId}/report", access: ["admin"], roles: MAY.openEvidence, query: Joi.object({ version: Joi.number().integer().min(1) }),
+      handler: async ({ caller, params, query }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => reportOf(app, tx, tenant, caseId(params), query.version, actor)) };
+      },
+    }),
+    define({
+      method: "POST", path: "/verification-cases/{caseId}/report", access: ["admin"], roles: MAY.openEvidence,
+      handler: async ({ caller, params }) => {
+        const { tenant, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => askForReport(app, tx, tenant, caseId(params), actor));
+        return { status: 202 };
+      },
+    }),
     define({
       method: "GET", path: "/verification-cases/{caseId}/recordings", access: ["admin"], roles: MAY.openEvidence,
       handler: async ({ caller, params }) => ({ status: 200, body: await inTenant(caller, (tx) => recordings.recordingsOf(tx, caseId(params))) }),
@@ -485,6 +588,58 @@ export function routes(app: App): RouteSpec[] {
         return { status: 200, media: await recordings.playPart(app, tenant, readId("rec", params.recordingId!), readId("part", params.partId!), admin.id, request.headers.range as string | undefined) };
       },
     }),
+
+    // ---- Signals and rules
+    define<SignalInput>({
+      method: "POST", path: "/risk-events", access: ["platform"],
+      body: Joi.object({
+        source_event_id: text(128).required(), external_user_id: text(128).required(), type: code.required(), occurred_at: Joi.date().iso().required(), language: language.required(),
+        attributes: facts.default({}), contact: Joi.object({ email: Joi.string().email({ tlds: false }).max(254) }),
+      }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = tenantOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => receiveSignal(app, tx, tenant, body, actor)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/rules", access: ["admin"], roles: MAY.operate,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => listRules(app, tx, adminOf(caller).tenant)) }),
+    }),
+    define<RuleDefinition>({
+      method: "POST", path: "/rules", access: ["admin"], roles: MAY.settings, body: Joi.object(rule),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 201, body: await inTenant(caller, (tx) => saveRule(app, tx, tenant, null, null, body, actor)) };
+      },
+    }),
+    define<TrialInput>({
+      method: "POST", path: "/rules/test", access: ["admin"], roles: MAY.operate,
+      body: Joi.object({ rule: Joi.object(rule).required(), signal: Joi.object({ type: code.required(), attributes: facts.required() }), days: Joi.number().integer().min(1).max(365) }).xor("signal", "days"),
+      handler: async ({ caller, body }) => ({ status: 200, body: await inTenant(caller, (tx) => tryRule(app, tx, adminOf(caller).tenant, body)) }),
+    }),
+    define<RuleDefinition & { expected_version: number }>({
+      method: "POST", path: "/rules/{ruleId}", access: ["admin"], roles: MAY.settings, body: Joi.object({ expected_version: version, ...rule }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        const { expected_version, ...definition } = body;
+        return { status: 200, body: await inTenant(caller, (tx) => saveRule(app, tx, tenant, readId("rule", params.ruleId!), expected_version, definition, actor)) };
+      },
+    }),
+    define<unknown, RunQuery>({
+      method: "GET", path: "/rule-runs", access: ["admin"], roles: MAY.operate,
+      query: Joi.object({ open: Joi.boolean(), rule_id: Joi.string().max(64), limit: Joi.number().integer().min(1).max(100).default(50), cursor: Joi.string().max(64) }),
+      handler: async ({ caller, query }) => ({ status: 200, body: await inTenant(caller, (tx) => listRuns(app, tx, adminOf(caller).tenant, query)) }),
+    }),
+    define<{ note: string }>({
+      method: "POST", path: "/rule-runs/{runId}/close", access: ["admin"], roles: MAY.operate, body: Joi.object({ note: text(4000).min(5).required() }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => closeRun(app, tx, tenant, readId("run", params.runId!), body.note, actor));
+        return { status: 204 };
+      },
+    }),
+
+    // ---- Settings
     define({
       method: "GET", path: "/admin/settings/declaration", access: ["admin"], roles: MAY.settings,
       handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => declarationView(tx, adminOf(caller).tenant)) }),
@@ -508,13 +663,159 @@ export function routes(app: App): RouteSpec[] {
     define<SpeechInput>({
       method: "POST", path: "/admin/settings/speech", access: ["admin"], roles: MAY.settings,
       body: Joi.object({
-        declarations: Joi.string().valid("own", "elevenlabs").required(), calls_first: Joi.string().valid("azure", "elevenlabs").allow(null).required(),
+        declarations: Joi.string().valid("own", "elevenlabs").required(),
         elevenlabs_permission: text(200).min(5).allow(null).required(), elevenlabs_keep_nothing: Joi.boolean().required(),
       }),
       handler: async ({ caller, body }) => {
         const { tenant, actor } = adminOf(caller);
         return { status: 200, body: await inTenant(caller, (tx) => saveSpeech(app, tx, tenant, body, actor)) };
       },
+    }),
+    define({
+      method: "GET", path: "/admin/settings/reports", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, async (tx) => reportSettingsView(app, await reportSettings(tx, adminOf(caller).tenant.id))) }),
+    }),
+    define<ReportInput>({
+      method: "POST", path: "/admin/settings/reports", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({ writer: Joi.string().valid("own", "outside", "none").required(), outside_permission: text(200).min(5).allow(null).required(), language: Joi.string().valid("fa", "ar", "en", "fr").required() }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => saveReportSettings(app, tx, tenant, body, actor)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/settings/calls", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => callsView(app, tx, adminOf(caller).tenant)) }),
+    }),
+    define<CallsInput>({
+      method: "POST", path: "/admin/settings/calls", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({
+        modes: Joi.array().min(1).max(4).unique().items(callMode).required(), hybrid_starts_with_video: Joi.boolean().required(), fallback_to_voice: Joi.boolean().required(),
+        weak_network_seconds: Joi.number().integer().min(3).max(60).required(), call_minutes: Joi.number().integer().min(1).max(20).required(), video_minutes: Joi.number().integer().min(1).max(20).required(),
+        recording: Joi.object({
+          mode: Joi.string().valid("off", "audio", "video").required(), required: Joi.boolean().required(), transcript: Joi.boolean().required(), quality: Joi.string().valid("standard", "low").required(), retention_days: Joi.number().integer().min(1).max(3650).required(),
+        }).required(),
+      }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => saveCalls(app, tx, tenant, body, actor)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/settings/providers", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, async (tx) => providerView(await providerSettings(tx, adminOf(caller).tenant.id))) }),
+    }),
+    define<ProviderInput>({
+      method: "POST", path: "/admin/settings/providers", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({
+        language_model: choices(LANGUAGE_MODELS), hearing: choices(SPEECH), speaking: choices(SPEECH),
+        answer_tokens: Joi.number().integer().min(100).max(4000).allow(null).required(), checks: Joi.string().valid("own", "person").required(),
+      }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => saveProviders(app, tx, tenant, body, actor)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/providers", access: ["admin"], roles: MAY.settings,
+      handler: async () => ({ status: 200, body: await providerStatus(app) }),
+    }),
+    define<{ name: Provider }>({
+      method: "POST", path: "/admin/providers/check", access: ["admin"], roles: MAY.settings, body: Joi.object({ name: Joi.string().valid(...PROVIDERS).required() }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => askForCheck(app, tx, tenant, body.name, actor));
+        return { status: 202 };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/officers", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, listOfficers) }),
+    }),
+    define<OfficerDefinition>({
+      method: "POST", path: "/admin/officers", access: ["admin"], roles: MAY.settings, body: Joi.object(officer),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 201, body: await inTenant(caller, (tx) => saveOfficer(app, tx, tenant, null, null, body, actor)) };
+      },
+    }),
+    define<OfficerDefinition & { expected_version: number }>({
+      method: "POST", path: "/admin/officers/{officerId}", access: ["admin"], roles: MAY.settings, body: Joi.object({ expected_version: version, ...officer }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        const { expected_version, ...definition } = body;
+        return { status: 200, body: await inTenant(caller, (tx) => saveOfficer(app, tx, tenant, readId("off", params.officerId!), expected_version, definition, actor)) };
+      },
+    }),
+    define<unknown, { from: Date; to: Date }>({
+      method: "GET", path: "/admin/costs", access: ["admin"], roles: MAY.settings, query: Joi.object({ from: Joi.date().iso().required(), to: Joi.date().iso().min(Joi.ref("from")).required() }),
+      handler: async ({ caller, query }) => ({ status: 200, body: await inTenant(caller, (tx) => costs(app, tx, adminOf(caller).tenant, query.from, query.to)) }),
+    }),
+    define<CostInput>({
+      method: "POST", path: "/admin/costs/settings", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({ currency: Joi.string().pattern(/^[A-Z]{3}$/).required(), monthly_budget: Joi.number().positive().max(1e9).allow(null).required(), monthly_fixed: Joi.number().min(0).max(1e9).allow(null).required() }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => saveCostSettings(app, tx, tenant, body, actor));
+        return { status: 204 };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/prices", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, listPrices) }),
+    }),
+    define<PriceInput>({
+      method: "POST", path: "/admin/prices", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({ provider: Joi.string().valid(...PRICED).required(), model: theirId, unit: Joi.string().valid(...Object.keys(PER)).required(), price: Joi.number().min(0).max(1e6).required(), valid_from: Joi.date().iso().required() }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => savePrice(app, tx, tenant, body, actor));
+        return { status: 204 };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/cases/{caseId}/costs", access: ["admin"], roles: MAY.operate,
+      handler: async ({ caller, params }) => ({ status: 200, body: await inTenant(caller, async (tx) => caseCosts(tx, adminOf(caller).tenant, (await loadCase(tx, caseId(params))).id)) }),
+    }),
+    define({
+      method: "GET", path: "/admin/staff", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => listStaff(app, tx, adminOf(caller).admin)) }),
+    }),
+    define<{ name: string; email: string; role: AdminRole }>({
+      method: "POST", path: "/admin/staff", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({ name: text(120).required(), email: Joi.string().email({ tlds: false }).max(254).lowercase().required(), role: adminRole }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 201, body: await inTenant(caller, (tx) => addStaff(app, tx, tenant, body, actor)) };
+      },
+    }),
+    define<{ role: AdminRole; active: boolean }>({
+      method: "POST", path: "/admin/staff/{adminId}", access: ["admin"], roles: MAY.settings, body: Joi.object({ role: adminRole, active: Joi.boolean().required() }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, admin, actor } = adminOf(caller);
+        await inTenant(caller, (tx) => changeStaff(app, tx, tenant, admin, readId("adm", params.adminId!), body, actor));
+        return { status: 204 };
+      },
+    }),
+    define({
+      method: "POST", path: "/admin/staff/{adminId}/access", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller, params }) => {
+        const { tenant, admin, actor } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => renewAccess(app, tx, tenant, admin, readId("adm", params.adminId!), actor)) };
+      },
+    }),
+    define<unknown, AuditQuery>({
+      method: "GET", path: "/admin/audit", access: ["admin"], roles: MAY.audit,
+      query: Joi.object({ action: Joi.string().pattern(/^[a-z._]{1,64}$/), admin: Joi.string().max(64), from: Joi.date().iso(), to: Joi.date().iso(), limit: Joi.number().integer().min(1).max(100).default(50), cursor: Joi.string().pattern(/^\d{1,9}$/) }),
+      handler: async ({ caller, query }) => ({ status: 200, body: await inTenant(caller, (tx) => auditLog(tx, query)) }),
+    }),
+    define({
+      method: "GET", path: "/admin/audit/filters", access: ["admin"], roles: MAY.audit,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, auditFilters) }),
+    }),
+    define({
+      method: "POST", path: "/admin/audit/check", access: ["admin"], roles: MAY.audit,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => checkAudit(tx, adminOf(caller).tenant)) }),
     }),
     define({
       method: "GET", path: "/admin/webhook-deliveries", access: ["admin"], roles: MAY.operate,

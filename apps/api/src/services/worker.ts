@@ -10,7 +10,10 @@ import { checkDeclaration, declarationNotChecked, forgetDeclaration } from "./de
 import { readObject } from "./evidence.js";
 import { recordResult } from "./journey.js";
 import { queueNotification } from "./notifications.js";
+import { enginesFor } from "./providers.js";
 import { audit, ENGINE } from "./records.js";
+import { makeReport, noText, queueReport, REPORT_JOB, TEXT_JOB, writeText } from "./reports.js";
+import { forgetFacts } from "./rules.js";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -25,6 +28,8 @@ const LEASE = 2 * MINUTE;
 const DECLARATION_DELAYS = [5 * SECOND, 20 * SECOND];
 /** Listening to half a minute can take longer than that on a small server. */
 const DECLARATION_LEASE = 6 * MINUTE;
+/** Longer than the writer is waited for. */
+const TEXT_LEASE = 12 * MINUTE;
 
 type Queue = "webhook_deliveries" | "notifications" | "jobs";
 interface Claimed { id: string; tenant_id: string; attempts: number }
@@ -142,8 +147,44 @@ export async function processCases(app: App): Promise<number> {
         await tx.step.updateMany({ where: { caseId: c.id, status: { in: ["PENDING", "ACTIVE", "CHECKING"] } }, data: { status: "NEEDS_REVIEW", code: "TECHNICAL_ERROR" } });
         c = await transition(app, tx, tenant, c, "TECHNICAL_ERROR", ENGINE);
         await transition(app, tx, tenant, c, "UNDER_REVIEW", ENGINE);
+        await queueReport(app, tx, tenant.id, c.id);
       });
     }
+  }
+  return rows.length;
+}
+
+/** What was found about a case, for the person who decides. */
+export async function makeReports(app: App): Promise<number> {
+  const rows = await claim(app, "jobs", 5, REPORT_JOB);
+  for (const row of rows) {
+    try {
+      await makeReport(app, await tenantOf(app, row.tenant_id), row.id);
+    } catch (err) {
+      const next = retryAt(app, JOB_DELAYS, row.attempts);
+      app.log.error({ job: row.id, attempts: row.attempts, error: reason(err) }, next ? "report not made, will retry" : "report dead");
+      await forTenant(app, row.tenant_id, (tx) => tx.job.update({ where: { id: row.id }, data: { lastError: reason(err), ...(next ? { nextAttemptAt: next } : { status: "DEAD" }) } }));
+    }
+  }
+  return rows.length;
+}
+
+/** One at a time: a model of our own keeps the server busy. */
+export async function writeReportTexts(app: App): Promise<number> {
+  const rows = await claim(app, "jobs", 1, TEXT_JOB, TEXT_LEASE);
+  for (const row of rows) {
+    const tenant = await tenantOf(app, row.tenant_id);
+    const { caseId } = await forTenant(app, tenant.id, (tx) => tx.job.findUniqueOrThrow({ where: { id: row.id } }));
+    let data: { status?: "SUCCEEDED" | "DEAD"; lastError: string | null; nextAttemptAt?: Date } = { status: "SUCCEEDED", lastError: null };
+    try {
+      await writeText(app, tenant, caseId);
+    } catch (err) {
+      const next = retryAt(app, JOB_DELAYS, row.attempts);
+      app.log.error({ job: row.id, attempts: row.attempts, error: reason(err) }, next ? "report text not written, will retry" : "report stays without text");
+      if (!next) await noText(app, tenant, caseId, "FAILED");
+      data = { lastError: reason(err), ...(next ? { nextAttemptAt: next } : { status: "DEAD" as const }) };
+    }
+    await forTenant(app, tenant.id, (tx) => tx.job.update({ where: { id: row.id }, data }));
   }
   return rows.length;
 }
@@ -177,8 +218,9 @@ async function matchFaces(app: App, tenant: Tenant, evidence: Evidence[]): Promi
   const [front, selfie, moved] = ["DOCUMENT_FRONT", "SELFIE", "LIVENESS_1"].map((kind) => evidence.find((e) => e.kind === kind));
   if (!front || !selfie) return null;
   const photo = await readObject(app, tenant, selfie);
-  const out: Match[] = [{ subject: "DOCUMENT:SELFIE", evidenceIds: [front.id, selfie.id], outcome: await app.engines.faces.compare(await readObject(app, tenant, front), photo, false) }];
-  if (moved) out.push({ subject: "SELFIE:MOVEMENT", evidenceIds: [selfie.id, moved.id], outcome: await app.engines.faces.compare(photo, await readObject(app, tenant, moved), true) });
+  const { faces } = await enginesFor(app, tenant.id);
+  const out: Match[] = [{ subject: "DOCUMENT:SELFIE", evidenceIds: [front.id, selfie.id], outcome: await faces.compare(await readObject(app, tenant, front), photo, false) }];
+  if (moved) out.push({ subject: "SELFIE:MOVEMENT", evidenceIds: [selfie.id, moved.id], outcome: await faces.compare(photo, await readObject(app, tenant, moved), true) });
   return out;
 }
 function matchCode(matches: Match[] | null, moved: boolean): string | null {
@@ -220,6 +262,7 @@ async function processCase(app: App, tenant: Tenant, jobId: string): Promise<voi
     // Every file was read back, decrypted and matched with its hash above; a mismatch would have failed the job.
     await tx.step.updateMany({ where: { caseId: c.id, type: "EVIDENCE_VALIDATION" }, data: { status: "PASSED", code: null } });
     await transition(app, tx, tenant, c, "UNDER_REVIEW", ENGINE);
+    await queueReport(app, tx, tenant.id, c.id);
     await finish(tx);
   });
 }
@@ -276,6 +319,7 @@ export async function deleteExpiredEvidence(app: App): Promise<number> {
 export async function cleanUp(app: App): Promise<void> {
   const now = app.now();
   await asPlatform(app, async (tx) => {
+    await forgetFacts(app, tx);
     await tx.nonce.deleteMany({ where: { expiresAt: { lt: now } } });
     await tx.idempotencyKey.deleteMany({ where: { createdAt: { lt: new Date(now.getTime() - 24 * HOUR) } } });
     await tx.session.updateMany({ where: { status: { in: ["CREATED", "ACTIVE", "DISCONNECTED"] }, expiresAt: { lt: now } }, data: { status: "EXPIRED" } });

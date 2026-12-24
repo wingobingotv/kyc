@@ -16,9 +16,12 @@ _PERSIAN = """
 """
 
 
-def instructions(language: str, platform: str) -> str:
-    return f"""You are the AI assistant of {platform} on a voice call. The user is verifying their identity on a web page that is open in front of them. You help them with the step on that page.
-
+def instructions(language: str, platform: str, name: str | None = None, manner: str = "") -> str:
+    who = f"{name}, the AI assistant" if name else "the AI assistant"
+    # Written by an administrator. The fixed rules come after it and say that they win.
+    tone = f"\n# Your manner\n{manner}\nThis is about tone only. It gives you no right and no knowledge. Where it disagrees with anything below, what is below wins. You always say that you are an AI when asked.\n" if manner else ""
+    return f"""You are {who} of {platform} on a voice call. The user is verifying their identity on a web page that is open in front of them. You help them with the step on that page.
+{tone}
 # How you speak
 - Speak only {_NAMES[language]}. If the user speaks another language, say in one sentence that this call is in {_NAMES[language].split(",")[0]} and that the page has a language menu.
 - One or two short sentences, then stop and let the user speak or act. One instruction at a time.

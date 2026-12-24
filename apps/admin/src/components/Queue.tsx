@@ -1,51 +1,47 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { ReactNode } from "react";
-import { buttonClass, DataTable, Field, Select, Title } from "@kyc/ui/parts";
+import { useState, type ReactNode } from "react";
+import { Button, buttonClass, DataTable, Title } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
 import type { Page, QueueItem } from "@/types";
+import { toQuery, type CaseFilter } from "./caseFilter";
+import { CaseFilters } from "./CaseFilters";
 import { Code, Failure, Status, useLoad } from "./load";
-import { usePageTitle } from "./Shell";
-
-const STATUSES = ["UNDER_REVIEW", "REQUIRED", "INVITED", "IN_PROGRESS", "SUBMITTED", "PROCESSING", "RESUBMISSION_REQUIRED", "TECHNICAL_ERROR", "APPROVED", "REJECTED", "EXPIRED", "CANCELLED"];
+import { NewCase } from "./NewCase";
+import { useMe, usePageTitle } from "./Shell";
 
 /** The filters live in the address, so going back from a case returns to the same list. */
-export function Queue({ status, help, cursor }: { status: string; help: boolean; cursor: string }): ReactNode {
+export function Queue({ filter, cursor }: { filter: CaseFilter; cursor: string }): ReactNode {
   const { t, code, date, number } = useI18n();
   const router = useRouter();
+  const { may } = useMe();
+  const [asking, setAsking] = useState(false);
   usePageTitle(t("cases.title"));
-  const address = (next: { status: string; help: boolean; cursor?: string }): string => `/?${new URLSearchParams({ status: next.status, ...(next.help ? { help: "true" } : {}), ...(next.cursor ? { cursor: next.cursor } : {}) })}`;
-  const query = new URLSearchParams({ limit: "50", ...(STATUSES.includes(status) ? { status } : {}), ...(help ? { help: "true" } : {}), ...(cursor ? { cursor } : {}) });
-  const { data, failure, reload } = useLoad<Page<QueueItem>>(`/admin/cases?${query}`);
+  // No status in the address means: what is waiting for a decision. "ALL" has to be said.
+  const address = (next: CaseFilter, at?: string): string => `/?${new URLSearchParams(Object.entries({ ...next, status: next.status ?? "ALL", ...(at ? { cursor: at } : {}) }).filter((e): e is [string, string] => Boolean(e[1])))}`;
+  const { data, failure, reload } = useLoad<Page<QueueItem>>(`/admin/cases?${new URLSearchParams({ limit: "50", ...toQuery(filter), ...(cursor ? { cursor } : {}) })}`);
 
   return (
     <>
-      <div>
-        <Title>{t("cases.title")}</Title>
-        <p className="text-soft">{t("cases.order")}</p>
-      </div>
-      <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-        <div className="w-60">
-          <Field label={t("status")}>{(p) => (
-            <Select {...p} value={STATUSES.includes(status) ? status : "ALL"} onChange={(e) => router.replace(address({ status: e.target.value, help }))}>
-              {STATUSES.map((s) => <option key={s} value={s}>{code("status", s)}</option>)}
-              <option value="ALL">{t("status.all")}</option>
-            </Select>
-          )}</Field>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <Title>{t("cases.title")}</Title>
+          <p className="text-soft">{t("cases.order")}</p>
         </div>
-        <label className="flex min-h-12 cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={help} onChange={(e) => router.replace(address({ status: e.target.checked ? "ALL" : status, help: e.target.checked }))} className="size-5 accent-[var(--main)]" />
-          {t("cases.help")}
-        </label>
+        {may.operate ? <Button onClick={() => setAsking(true)}>{t("request.title")}</Button> : null}
       </div>
+      {asking ? <NewCase onClose={() => setAsking(false)} /> : null}
+      <CaseFilters value={filter} onChange={(next) => router.replace(address(next))} status />
       <Failure failure={failure} retry={reload} />
       {data ? (
         <DataTable
           caption={t("cases.title")} rows={data.items} rowKey={(r) => r.case_id} empty={t("cases.empty")}
           columns={[
             { key: "user", header: t("case.user"), cell: (r) => <Link href={`/cases/${r.case_id}`} className="font-semibold text-main underline underline-offset-4"><Code>{r.external_user_id}</Code></Link> },
-            { key: "status", header: t("status"), nowrap: true, cell: (r) => <Status value={r.status}>{code("status", r.status)}</Status> },
+            { key: "status", header: t("status"), nowrap: true, cell: (r) => <><Status value={r.status}>{code("status", r.status)}</Status>{r.escalated ? <><br /><strong className="text-warn">{t("case.escalated")}</strong></> : null}</> },
+            { key: "priority", header: t("request.priority"), nowrap: true, cell: (r) => (r.priority === "HIGH" ? <strong className="text-warn">{code("priority", r.priority)}</strong> : code("priority", r.priority)) },
+            { key: "reviewer", header: t("case.reviewer"), cell: (r) => (r.assigned_to ? <bdi>{r.assigned_to}</bdi> : <span className="text-soft">{t("filter.nobody")}</span>) },
             { key: "help", header: t("case.help"), align: "end", nowrap: true, cell: (r) => (r.help_requests ? <strong className="text-warn">{number(r.help_requests)}</strong> : <span className="text-soft">{t("case.none")}</span>) },
             { key: "reason", header: t("case.reason"), cell: (r) => code("reason", r.reason_code) },
             { key: "created", header: t("case.created"), nowrap: true, cell: (r) => date(r.created_at, true) },
@@ -54,7 +50,7 @@ export function Queue({ status, help, cursor }: { status: string; help: boolean;
           ]}
         />
       ) : failure ? null : <p role="status" className="text-soft">{t("loading")}</p>}
-      {data?.next_cursor ? <Link href={address({ status, help, cursor: data.next_cursor })} className={`justify-self-start ${buttonClass("plain")}`}>{t("more")}</Link> : null}
+      {data?.next_cursor ? <Link href={address(filter, data.next_cursor)} className={`justify-self-start ${buttonClass("plain")}`}>{t("more")}</Link> : null}
     </>
   );
 }

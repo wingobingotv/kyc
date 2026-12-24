@@ -28,6 +28,13 @@ enum CaseStatus {
   TECHNICAL_ERROR
 }
 
+/// In the order in which they are looked at.
+enum CasePriority {
+  HIGH
+  NORMAL
+  LOW
+}
+
 enum StepStatus {
   PENDING
   ACTIVE
@@ -117,6 +124,11 @@ model Tenant {
   recording   RecordingSettings?
   declaration DeclarationSettings?
   speech      SpeechSettings?
+  providers   ProviderSettings?
+  officers    Officer[]
+  costs       CostSettings?
+  reports     ReportSettings?
+  rules       Rule[]
 
   @@map("tenants")
 }
@@ -168,13 +180,11 @@ model DeclarationSettings {
   @@map("declaration_settings")
 }
 
-/// Who turns speech into text, and who speaks first in calls.
+/// Who turns the declaration into text.
 model SpeechSettings {
   tenantId              String  @id @map("tenant_id") @db.Uuid
   /// own (our server) or elevenlabs. Only for the declaration.
   declarations          String  @default("own")
-  /// azure or elevenlabs. Null: as the server is set up.
-  callsFirst            String? @map("calls_first")
   /// Where ElevenLabs' written permission is filed. Without it nothing is sent there.
   elevenLabsPermission  String? @map("elevenlabs_permission")
   /// Asks ElevenLabs to keep nothing. They grant it to enterprise accounts only and refuse the others.
@@ -182,6 +192,140 @@ model SpeechSettings {
   tenant                Tenant  @relation(fields: [tenantId], references: [id])
 
   @@map("speech_settings")
+}
+
+/// Which services a platform uses, in which order and with which model. Never a key: those belong to the server.
+model ProviderSettings {
+  tenantId      String @id @map("tenant_id") @db.Uuid
+  /// Lists of {provider, model}. Empty: as the server is set up.
+  languageModel Json   @default("[]") @map("language_model")
+  hearing       Json   @default("[]")
+  speaking      Json   @default("[]")
+  answerTokens  Int?   @map("answer_tokens")
+  /// own or person.
+  checks        String @default("own")
+  tenant        Tenant @relation(fields: [tenantId], references: [id])
+
+  @@map("provider_settings")
+}
+
+/// Whether a service answers, and what it offers. The same for all platforms, so it has no tenant.
+model ProviderStatus {
+  name       String    @id
+  configured Boolean?
+  code       String?
+  offers     Json      @default("{}")
+  askedAt    DateTime? @map("asked_at") @db.Timestamptz(3)
+  checkedAt  DateTime? @map("checked_at") @db.Timestamptz(3)
+
+  @@map("provider_status")
+}
+
+/// A made-up character for calls. Users always hear that it is an AI.
+model Officer {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  title     String
+  active    Boolean
+  position  Int
+  /// By language: name, azure, elevenlabs, rate.
+  voices    Json
+  workflows String[]
+  avatar    String?
+  manner    String
+  version   Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id])
+  calls     Call[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, title])
+  @@map("officers")
+}
+
+/// What a call used at each provider: its totals so far.
+model UsageRecord {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  caseId    String   @map("case_id") @db.Uuid
+  /// Null: used outside a call, for example for a declaration.
+  callId    String?  @map("call_id") @db.Uuid
+  provider  String
+  model     String
+  unit      String
+  amount    Float
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  case      Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  call      Call?    @relation(fields: [tenantId, callId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([callId, provider, model, unit])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, caseId])
+  @@map("usage_records")
+}
+
+model ReportSettings {
+  tenantId          String  @id @map("tenant_id") @db.Uuid
+  /// own: a model on our server. outside: another company's, coded findings only. none: no text.
+  writer            String  @default("own")
+  /// Where the permission for another company is filed.
+  outsidePermission String? @map("outside_permission")
+  language          String  @default("en")
+  tenant            Tenant  @relation(fields: [tenantId], references: [id])
+
+  @@map("report_settings")
+}
+
+/// One version for each time it was made. An older one is never changed, except that its text goes with the recording.
+model Report {
+  id         String   @id @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  caseId     String   @map("case_id") @db.Uuid
+  version    Int
+  /// Coded findings with what they rest on. No name, number or date of a person.
+  content    Json
+  language   String
+  /// WAITING, WRITTEN, OFF or FAILED.
+  textStatus String   @map("text_status")
+  /// Sentences of the language model that passed the check.
+  textEnc    Bytes?   @map("text_enc")
+  /// How many did not.
+  dropped    Int      @default(0)
+  model      String?
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  case       Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+
+  @@unique([tenantId, caseId, version])
+  @@map("reports")
+}
+
+model CostSettings {
+  tenantId      String  @id @map("tenant_id") @db.Uuid
+  /// All prices are entered in this one.
+  currency      String  @default("EUR")
+  monthlyBudget Float?  @map("monthly_budget")
+  /// What the servers cost, whatever is used.
+  monthlyFixed  Float?  @map("monthly_fixed")
+  warnedMonth   String? @map("warned_month")
+  warnedPercent Int     @default(0) @map("warned_percent")
+  tenant        Tenant  @relation(fields: [tenantId], references: [id])
+
+  @@map("cost_settings")
+}
+
+/// Entered by an administrator from the price list of the service. Never guessed by us.
+model Price {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  provider  String
+  /// Empty: every model that has no price of its own.
+  model     String
+  unit      String
+  price     Float
+  validFrom DateTime @map("valid_from") @db.Date
+
+  @@unique([tenantId, provider, model, unit, validFrom])
+  @@map("prices")
 }
 
 model TenantKey {
@@ -226,6 +370,8 @@ model ExternalUser {
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   tenant     Tenant   @relation(fields: [tenantId], references: [id])
   cases      Case[]
+  signals    Signal[]
+  ruleRuns   RuleRun[]
 
   @@unique([tenantId, externalId])
   @@unique([tenantId, id])
@@ -278,6 +424,12 @@ model Case {
   redirectAfterLogin Boolean    @default(true) @map("redirect_after_login")
   restrictionLevel   String     @map("restriction_level")
   sendEmail          Boolean    @default(true) @map("send_email")
+  priority           CasePriority @default(NORMAL)
+  assignedToId       String?    @map("assigned_to_id") @db.Uuid
+  /// While this is set, only a senior reviewer decides.
+  escalatedAt        DateTime?  @map("escalated_at") @db.Timestamptz(3)
+  escalatedById      String?    @map("escalated_by_id") @db.Uuid
+  escalationReason   String?    @map("escalation_reason")
   dueAt              DateTime?  @map("due_at") @db.Timestamptz(3)
   submittedAt        DateTime?  @map("submitted_at") @db.Timestamptz(3)
   decidedAt          DateTime?  @map("decided_at") @db.Timestamptz(3)
@@ -288,6 +440,8 @@ model Case {
 
   externalUser    ExternalUser        @relation(fields: [tenantId, externalUserId], references: [tenantId, id])
   workflowVersion WorkflowVersion     @relation(fields: [tenantId, workflowVersionId], references: [tenantId, id])
+  assignedTo      Admin?              @relation("assigned", fields: [tenantId, assignedToId], references: [tenantId, id], onDelete: Restrict)
+  escalatedBy     Admin?              @relation("escalated", fields: [tenantId, escalatedById], references: [tenantId, id], onDelete: Restrict)
   steps           Step[]
   sessions        Session[]
   evidence        Evidence[]
@@ -303,10 +457,14 @@ model Case {
   recordings      Recording[]
   challenges      LivenessChallenge[]
   declarations    Declaration[]
+  ruleRuns        RuleRun[]
+  usage           UsageRecord[]
+  reports         Report[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, dueAt])
   @@index([tenantId, updatedAt])
+  @@index([tenantId, createdAt])
   @@map("cases")
 }
 
@@ -540,6 +698,10 @@ model Call {
   /// Set while the face is shown.
   faceSince   DateTime?  @map("face_since") @db.Timestamptz(3)
   faceSeconds Int        @default(0) @map("face_seconds")
+  /// Null: the officer that the server is set up with.
+  officerId   String?    @map("officer_id") @db.Uuid
+  officer     Officer?   @relation(fields: [tenantId, officerId], references: [tenantId, id], onDelete: Restrict)
+  usage       UsageRecord[]
   case        Case       @relation(fields: [tenantId, caseId], references: [tenantId, id])
   session     Session    @relation(fields: [tenantId, sessionId], references: [tenantId, id])
   recording   Recording?
@@ -836,6 +998,10 @@ model Admin {
   notes        AdminNote[]
   access       EvidenceAccess[]
   recordings   RecordingAccess[]
+  ruleVersions RuleVersion[]
+  closedRuns   RuleRun[]
+  assigned     Case[]            @relation("assigned")
+  escalated    Case[]            @relation("escalated")
 
   @@unique([tenantId, id])
   @@map("admins")
@@ -883,4 +1049,87 @@ model EvidenceAccess {
 
   @@index([evidenceId])
   @@map("evidence_access")
+}
+
+/// Something that happened to a user on the platform. It proves nothing about them.
+model Signal {
+  id             String       @id @db.Uuid
+  tenantId       String       @map("tenant_id") @db.Uuid
+  /// The platform's own id, so that a repeated message counts once.
+  sourceEventId  String       @map("source_event_id")
+  externalUserId String       @map("external_user_id") @db.Uuid
+  type           String
+  /// With what we knew ourselves at that moment. Null after the retention time.
+  factsEnc       Bytes?       @map("facts_enc")
+  occurredAt     DateTime     @map("occurred_at") @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  externalUser   ExternalUser @relation(fields: [tenantId, externalUserId], references: [tenantId, id])
+  runs           RuleRun[]
+
+  @@unique([tenantId, sourceEventId])
+  @@unique([tenantId, id])
+  @@index([tenantId, createdAt])
+  @@map("signals")
+}
+
+model Rule {
+  id        String        @id @db.Uuid
+  tenantId  String        @map("tenant_id") @db.Uuid
+  name      String
+  /// off, watch or on.
+  mode      String
+  priority  Int
+  /// The version that counts now.
+  version   Int           @default(1)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  tenant    Tenant        @relation(fields: [tenantId], references: [id])
+  versions  RuleVersion[]
+  runs      RuleRun[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, name])
+  @@map("rules")
+}
+
+/// Never changed after it is saved.
+model RuleVersion {
+  ruleId     String   @map("rule_id") @db.Uuid
+  version    Int
+  tenantId   String   @map("tenant_id") @db.Uuid
+  definition Json
+  savedById  String   @map("saved_by_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  rule       Rule     @relation(fields: [tenantId, ruleId], references: [tenantId, id])
+  savedBy    Admin    @relation(fields: [tenantId, savedById], references: [tenantId, id])
+
+  @@id([ruleId, version])
+  @@map("rule_versions")
+}
+
+/// What a rule did for a signal that met it.
+model RuleRun {
+  id             String       @id @db.Uuid
+  tenantId       String       @map("tenant_id") @db.Uuid
+  signalId       String       @map("signal_id") @db.Uuid
+  ruleId         String       @map("rule_id") @db.Uuid
+  ruleVersion    Int          @map("rule_version")
+  externalUserId String       @map("external_user_id") @db.Uuid
+  outcome        String
+  /// The reason for an investigation, or why the rule could not act.
+  code           String?
+  caseId         String?      @map("case_id") @db.Uuid
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedAt       DateTime?    @map("closed_at") @db.Timestamptz(3)
+  closedById     String?      @map("closed_by_id") @db.Uuid
+  noteEnc        Bytes?       @map("note_enc")
+  signal         Signal       @relation(fields: [tenantId, signalId], references: [tenantId, id])
+  rule           Rule         @relation(fields: [tenantId, ruleId], references: [tenantId, id])
+  externalUser   ExternalUser @relation(fields: [tenantId, externalUserId], references: [tenantId, id])
+  case           Case?        @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  closedBy       Admin?       @relation(fields: [tenantId, closedById], references: [tenantId, id])
+
+  @@unique([signalId, ruleId])
+  @@index([tenantId, createdAt])
+  @@index([ruleId, externalUserId, createdAt])
+  @@map("rule_runs")
 }

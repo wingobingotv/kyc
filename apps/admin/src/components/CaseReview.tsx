@@ -7,13 +7,17 @@ import { useI18n } from "@/i18n";
 import type { AuditEntry, CaseSummary, DocumentField, Page, Review, SupportRequest, TimelineEntry } from "@/types";
 import { Actions } from "./Actions";
 import { Declarations, Results } from "./Checks";
+import { CaseCosts } from "./Costs";
 import { Files } from "./Files";
+import { Handling } from "./Handling";
 import { Code, Failure, Status, useLoad } from "./load";
+import { clock } from "./playback";
 import { Recordings } from "./Recordings";
+import { Report } from "./Report";
 import { useMe, usePageTitle } from "./Shell";
 
-const Panel = ({ title, children }: { title: string; children: ReactNode }): ReactNode => (
-  <section className="grid content-start gap-4 rounded-2xl border border-line bg-card p-5 *:min-w-0">
+const Panel = ({ title, id, children }: { title: string; id?: string; children: ReactNode }): ReactNode => (
+  <section id={id} tabIndex={id ? -1 : undefined} className="grid content-start gap-4 rounded-2xl border border-line bg-card p-5 *:min-w-0">
     <h2 className="text-lg font-bold">{title}</h2>
     {children}
   </section>
@@ -34,6 +38,7 @@ export function CaseReview({ id }: { id: string }): ReactNode {
   const facts: [string, ReactNode][] = [
     [t("status"), <Status key="s" value={c.status}>{code("status", c.status)}</Status>],
     [t("case.reason"), code("reason", c.reason_code)],
+    [t("request.priority"), code("priority", c.priority)],
     [t("case.created"), date(c.created_at, true)],
     ...(review?.submitted_at ? [[t("case.submitted"), date(review.submitted_at, true)] as [string, ReactNode]] : []),
     ...(c.due_at ? [[t("case.due"), date(c.due_at, true)] as [string, ReactNode]] : []),
@@ -50,8 +55,10 @@ export function CaseReview({ id }: { id: string }): ReactNode {
       <dl className="grid gap-4 rounded-2xl border border-line bg-card p-5 sm:grid-cols-2 lg:grid-cols-3">
         {facts.map(([name, value]) => <div key={name}><dt className="text-sm text-soft">{name}</dt><dd>{value}</dd></div>)}
       </dl>
+      <Handling c={c} onDone={reload} />
       {review ? <Support items={review.support_requests} onDone={reload} /> : <Notice>{t("case.limited")}</Notice>}
       {c.status === "UNDER_REVIEW" && may.decide && c.steps.some((s) => s.code === "NOT_CONFIGURED") ? <Notice tone="warn">{t("manual")}</Notice> : null}
+      {review ? <Panel title={t("report")}><Report c={review} /></Panel> : null}
       {review ? (
         <div className="grid gap-5 xl:grid-cols-2 *:min-w-0">
           <Panel title={t("details")}>
@@ -59,7 +66,7 @@ export function CaseReview({ id }: { id: string }): ReactNode {
               <>
                 <p>{t("details.document")}: <strong>{code("document", review.document.type)}</strong> (<Code>{review.document.country}</Code>)</p>
                 <DataTable
-                  caption={t("details")} rows={byName(review.document.fields)} rowKey={(f) => `${f.name}-${f.source}`} empty={t("details.empty")}
+                  caption={t("details")} rows={byName(review.document.fields)} rowKey={(f) => f.id} rowId={(f) => f.id} empty={t("details.empty")}
                   columns={[
                     { key: "name", header: t("field"), cell: (f) => code("field", f.name) },
                     { key: "source", header: t("field.source"), nowrap: true, cell: (f) => <>{code("source", f.source)}{f.confidence === null ? null : <span className="text-soft"> ({t("percent", { n: number(Math.round(f.confidence * 100)) })})</span>}</> },
@@ -82,7 +89,7 @@ export function CaseReview({ id }: { id: string }): ReactNode {
 
       <Panel title={t("steps")}>
         <DataTable
-          caption={t("steps")} rows={c.steps} rowKey={(s) => s.id} empty="–"
+          caption={t("steps")} rows={c.steps} rowKey={(s) => s.id} rowId={(s) => s.id} empty="–"
           columns={[
             { key: "type", header: t("step"), cell: (s) => code("step", s.type) },
             { key: "status", header: t("status"), nowrap: true, cell: (s) => <Status value={s.status}>{code("stepStatus", s.status)}</Status> },
@@ -110,6 +117,7 @@ export function CaseReview({ id }: { id: string }): ReactNode {
           <History items={review.timeline} />
         </>
       ) : null}
+      {may.operate ? <Panel title={t("costs.title")}><CaseCosts caseId={c.case_id} /></Panel> : null}
       {may.audit ? <Audit id={c.case_id} /> : null}
     </>
   );
@@ -124,7 +132,7 @@ function Support({ items, onDone }: { items: SupportRequest[]; onDone: () => voi
     <Panel title={t("help")}>
       <Failure failure={failure} />
       <DataTable
-        caption={t("help")} rows={items} rowKey={(s) => s.id} empty="–"
+        caption={t("help")} rows={items} rowKey={(s) => s.id} rowId={(s) => s.id} empty="–"
         columns={[
           { key: "kind", header: t("help"), cell: (s) => <span className={s.handled_at ? "" : "font-semibold"}>{code("help", s.kind)}</span> },
           { key: "at", header: t("time"), nowrap: true, cell: (s) => date(s.at, true) },
@@ -173,16 +181,30 @@ function useEntry(): { what: (e: TimelineEntry) => string; detail: (e: TimelineE
   }, [code]);
   const detail = useCallback(({ type, data }: TimelineEntry): string => [
     data.step ? code("step", data.step) : null, data.status ? code(type.startsWith("recording.") ? "recording" : "stepStatus", data.status) : null, data.error ? code("recordingError", data.error) : null, data.code ? code("code", data.code) : null,
-    ...(data.steps ?? []).map((s) => code("step", s)), data.reason_code ? (code("why", data.reason_code) === data.reason_code ? code("reason", data.reason_code) : code("why", data.reason_code)) : null,
+    ...(data.steps ?? []).map((s) => code("step", s)), data.reason_code ? (["why", "escalation", "reason"].map((group) => code(group, data.reason_code!)).find((text) => text !== data.reason_code) ?? data.reason_code) : null,
   ].filter(Boolean).join(" · "), [code]);
   return { what, detail };
 }
 
 function Calls({ c }: { c: Review }): ReactNode {
-  const { t } = useI18n();
+  const { t, code, date } = useI18n();
   const { what, detail } = useEntry();
   const describe = useCallback((e: TimelineEntry) => [what(e), detail(e)].filter(Boolean).join(": "), [detail, what]);
-  return <Panel title={t("recordings")}><Recordings caseId={c.case_id} timeline={c.timeline} describe={describe} /></Panel>;
+  return (
+    <Panel title={t("recordings")} id="conversations">
+      <DataTable
+        caption={t("callList")} rows={c.calls} rowKey={(x) => x.id} rowId={(x) => x.id} empty={t("callList.empty")}
+        columns={[
+          { key: "at", header: t("recordings.call"), nowrap: true, cell: (x) => date(x.created_at, true) },
+          { key: "mode", header: t("recordings.content"), nowrap: true, cell: (x) => code("mode", x.mode) },
+          { key: "language", header: t("language"), nowrap: true, cell: (x) => code("language", x.language) },
+          { key: "length", header: t("recordings.length"), align: "end", nowrap: true, cell: (x) => (x.seconds === null ? "–" : <Code>{clock(x.seconds * 1000)}</Code>) },
+          { key: "end", header: t("callList.end"), cell: (x) => (x.end_reason ? code("callEnd", x.end_reason) : "–") },
+        ]}
+      />
+      <Recordings caseId={c.case_id} timeline={c.timeline} describe={describe} />
+    </Panel>
+  );
 }
 
 function History({ items }: { items: TimelineEntry[] }): ReactNode {
@@ -191,7 +213,7 @@ function History({ items }: { items: TimelineEntry[] }): ReactNode {
   return (
     <Panel title={t("history")}>
       <DataTable
-        caption={t("history")} rows={items.map((e, i) => ({ ...e, key: String(i) }))} rowKey={(e) => e.key} empty="–"
+        caption={t("history")} rows={items} rowKey={(e) => e.id} rowId={(e) => e.id} empty="–"
         columns={[
           { key: "at", header: t("time"), nowrap: true, cell: (e) => date(e.at, true) },
           { key: "what", header: t("history.event"), nowrap: true, cell: what },

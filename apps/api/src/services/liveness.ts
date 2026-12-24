@@ -6,6 +6,7 @@ import { afterFailedTry, currentUserStep } from "../domain/workflow.js";
 import type { LivenessChallenge, Step } from "../gen/client.js";
 import { loadCase } from "./cases.js";
 import { addEvidence, checkImage, dropObject, readObject, storeObject } from "./evidence.js";
+import { enginesFor } from "./providers.js";
 import { onCurrentStep, orNull, recordResult, setStep, type UserContext } from "./journey.js";
 
 /** Movements in one round. */
@@ -82,7 +83,7 @@ export async function submitMovement(app: App, user: UserContext, stepId: string
   const reference = first && await readObject(app, user.tenant, first);
   // A sheet is many small pictures, so the limits for sharpness and size of a document do not fit.
   const light = seen === "TOO_DARK" || seen === "TOO_BRIGHT" ? seen : null;
-  const outcome = light ? undefined : await orNull(app, "ACTIVE_LIVENESS", app.engines.movements.movement(sheet, challenge.action as Action, reference));
+  const outcome = light ? undefined : await orNull(app, "ACTIVE_LIVENESS", enginesFor(app, user.tenant.id).then((e) => e.movements.movement(sheet, challenge.action as Action, reference)));
   const problem = light ?? (outcome && outcome.verdict !== "PASS" && outcome.verdict !== "NOT_CONFIGURED" ? outcome.problem ?? "MOVEMENT_NOT_SEEN" : null);
   const handOver = outcome === null ? "TECHNICAL_ERROR" : problem && afterFailedTry(step.attempts + 1, step.maxAttempts) === "NEEDS_REVIEW" ? problem : null;
   const kind = `LIVENESS_${challenge.position}`;

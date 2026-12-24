@@ -13,7 +13,7 @@ export function Results({ items }: { items: CheckResult[] }): ReactNode {
     <div className="grid gap-3">
       <p className="text-sm text-soft">{t("checks.text")}</p>
       <DataTable
-        caption={t("checks")} rows={rows} rowKey={(r) => r.key} empty={t("checks.empty")}
+        caption={t("checks")} rows={rows} rowKey={(r) => r.key} rowId={(r) => r.id} empty={t("checks.empty")}
         columns={[
           { key: "what", header: t("step"), cell: (r) => <>{code("step", r.step)}{r.subject ? <><br /><span className="text-sm text-soft">{code("subject", r.subject)}</span></> : null}</> },
           { key: "verdict", header: t("checks.result"), nowrap: true, cell: (r) => <Status value={r.verdict === "FAIL" ? "RETRY" : r.verdict === "PASS" ? "PASSED" : r.verdict}>{code("verdict", r.verdict)}</Status> },
@@ -35,7 +35,7 @@ export function Declarations({ items }: { items: SpokenDeclaration[] }): ReactNo
   return (
     <ol className="grid gap-4">
       {[...items].reverse().map((d) => (
-        <li key={d.id} className="grid gap-3 rounded-xl border border-line p-4">
+        <li key={d.id} id={d.id} tabIndex={-1} className="grid gap-3 rounded-xl border border-line p-4">
           <p className="text-sm text-soft">{date(d.received_at, true)}{d.seconds ? ` · ${t("spoken.seconds", { seconds: number(Math.round(d.seconds)) })}` : null}{d.checked_at ? null : ` · ${t("spoken.waiting")}`}</p>
           <div className="grid gap-4 md:grid-cols-2">
             <div><h3 className="font-semibold">{t("spoken.text")}</h3><p dir="auto" lang={d.language}>{d.text ?? t("files.deleted")}</p></div>

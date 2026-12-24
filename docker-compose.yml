@@ -40,6 +40,10 @@ x-api-env: &api-env
   ENGINE_TOKEN: ${ENGINE_TOKEN:-}
   # Turns declarations into text only for platforms whose administrators chose ElevenLabs.
   ELEVEN_API_KEY: ${ELEVEN_API_KEY:-}
+  # Who writes sentences for reports. Empty: reports hold findings only. See "Reports" in README.md.
+  WRITER_URL: ${WRITER_URL:-}
+  WRITER_MODEL: ${WRITER_MODEL:-}
+  WRITER_OUTSIDE: ${WRITER_OUTSIDE:-}
 
 services:
   postgres:
@@ -101,7 +105,16 @@ services:
     image: kyc-api
     build: { context: ., target: api }
     command: ["node", "--enable-source-maps", "dist/worker.js"]
-    environment: *api-env
+    # It alone asks the services whether they answer, and it alone writes reports. The API, which the internet reaches, does not get these keys.
+    environment:
+      <<: *api-env
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
+      AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
+      LIVEAVATAR_API_KEY: ${LIVEAVATAR_API_KEY:-}
+      WRITER_API_KEY: ${WRITER_API_KEY:-}
     read_only: true
     tmpfs: [/tmp]
     # It takes each finished file from here, encrypts it into the object storage and deletes it.

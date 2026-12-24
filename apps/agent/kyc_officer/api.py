@@ -55,11 +55,39 @@ class Situation:
     steps_left: int
     face: Showing | None
     declaration: Sentence | None
-    # The platform's choice of a speech service, if it made one.
-    speech_first: str | None
     # What the user agreed to before the call.
     recorded: bool
     transcript: bool
+
+
+@dataclass(frozen=True)
+class Choice:
+    provider: str
+    # None: the one that the server is set up with.
+    model: str | None
+
+
+@dataclass(frozen=True)
+class Persona:
+    """An officer that an administrator has made. None of the voices is a must."""
+
+    name: str
+    azure: str | None
+    elevenlabs: str | None
+    rate: float
+    avatar: str | None
+    manner: str
+
+
+@dataclass(frozen=True)
+class Setup:
+    """What the platform has chosen. Empty lists: as the server is set up."""
+
+    language_model: tuple[Choice, ...] = ()
+    hearing: tuple[Choice, ...] = ()
+    speaking: tuple[Choice, ...] = ()
+    answer_tokens: int | None = None
+    officer: Persona | None = None
 
 
 class OfficerApi:
@@ -90,10 +118,20 @@ class OfficerApi:
             steps_left=found["steps_left"],
             face=Showing(face["number"], datetime.fromisoformat(face["ends_at"])) if face else None,
             declaration=Sentence(declaration["id"], declaration["text"]) if declaration else None,
-            speech_first=found["speech_first"],
             recorded=found["recorded"],
             transcript=found["transcript"],
         )
+
+    async def setup(self) -> Setup:
+        found = await self._call("GET", "/setup")
+
+        def choices(name: str) -> tuple[Choice, ...]:
+            return tuple(Choice(c["provider"], c["model"]) for c in found[name])
+
+        return Setup(choices("language_model"), choices("hearing"), choices("speaking"), found["answer_tokens"], Persona(**found["officer"]) if found["officer"] else None)
+
+    async def usage(self, items: list[dict[str, Any]]) -> None:
+        await self._call("POST", "/usage", {"items": items})
 
     async def joined(self) -> None:
         await self._call("POST", "/call/joined")
