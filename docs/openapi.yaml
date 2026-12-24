@@ -1,0 +1,324 @@
+openapi: 3.1.0
+info:
+  title: WingoBingo KYC API
+  version: 1.0.0
+  description: |
+    What is implemented now. `apps/api/test/contract.test.ts` fails when this file and the code differ.
+    Routes of later phases are in `docs/phase-0/openapi.yaml` until they are built.
+
+    Every platform `POST` needs an `Idempotency-Key` header (16 to 64 letters, digits, `-` or `_`).
+    How to sign a request is described in `docs/phase-0/04-api-and-webhooks.md`; working code is in
+    `apps/platform-simulator/src/platform.ts`.
+servers: [{ url: "https://api.kyc.wingobingo.tv/v1" }]
+
+paths:
+  # ---- Cases
+  /verification-cases:
+    post:
+      summary: Create a case, or return the one that is already open (200)
+      security: [{ signedRequest: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateCase" } } } }
+      responses: { "200": { $ref: "#/components/responses/Case" }, "201": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+    get:
+      summary: List cases, newest first. With `updated_since`, a platform can compare its own state
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/CaseStatus" } }
+        - { name: updated_since, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses: { "200": { description: Page of cases, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array, items: { $ref: "#/components/schemas/Case" } }, next_cursor: { type: [string, "null"] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}:
+    get:
+      summary: Get a case
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/status:
+    get:
+      summary: Get only the status
+      security: [{ signedRequest: [] }]
+      responses: { "200": { description: Status, content: { application/json: { schema: { $ref: "#/components/schemas/StatusView" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/approve:
+    post:
+      summary: Approve. Only a signed-in reviewer; no platform credential is accepted
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Decision" }
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/reject:
+    post:
+      summary: Reject. Only a signed-in reviewer
+      security: [{ adminSession: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Decision" }
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/resubmission:
+    post:
+      summary: Ask the user to repeat steps. Steps that depend on them are opened again too
+      security: [{ adminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, steps]
+              properties:
+                expected_version: { type: integer, minimum: 1 }
+                steps: { type: array, minItems: 1, maxItems: 10, items: { type: object, required: [type, reason_code], properties: { type: { $ref: "#/components/schemas/StepType" }, reason_code: { $ref: "#/components/schemas/Code" } } } }
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/cancel:
+    post:
+      summary: Cancel a case
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Decision" }
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/extend:
+    post:
+      summary: Set a later deadline. An expired case opens again
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [expected_version, due_at], properties: { expected_version: { type: integer, minimum: 1 }, due_at: { type: string, format: date-time } } } } }
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/audit-events:
+    get:
+      summary: The case's part of the audit chain, newest first
+      security: [{ adminSession: [] }]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses: { "200": { description: Page of audit events }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/evidence:
+    get:
+      summary: List files, without their contents
+      security: [{ adminSession: [] }]
+      responses: { "200": { description: Files, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Evidence" } } } } }, default: { $ref: "#/components/responses/Error" } }
+
+  # ---- External users
+  /external-users/{externalUserId}/verification-status:
+    get:
+      summary: Ask right after the platform's own login check whether this user has to verify
+      security: [{ signedRequest: [] }]
+      responses:
+        "200":
+          description: An unknown user has `required` false
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [external_user_id, verified, required, redirect_after_login, restriction_level, active_case]
+                properties:
+                  external_user_id: { type: string }
+                  verified: { type: boolean }
+                  required: { type: boolean, description: Stays true when the case has expired }
+                  redirect_after_login: { type: boolean }
+                  restriction_level: { $ref: "#/components/schemas/RestrictionLevel" }
+                  active_case: { oneOf: [{ $ref: "#/components/schemas/StatusView" }, { type: "null" }] }
+        default: { $ref: "#/components/responses/Error" }
+  /external-users/{externalUserId}/active-verification-case:
+    get:
+      summary: The user's open case, or 404
+      security: [{ signedRequest: [] }]
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+
+  # ---- Sessions
+  /verification-sessions:
+    post:
+      summary: Get a one-time link for a user who is signed in on the platform. It works once, within 60 seconds
+      security: [{ signedRequest: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [case_id, external_user_id, return_url], properties: { case_id: { type: string }, external_user_id: { type: string }, return_url: { type: string, format: uri, description: Its origin must be on the tenant's list } } } } }
+      responses:
+        "201": { description: Send the browser to `redirect_url` at once, content: { application/json: { schema: { type: object, required: [session_id, redirect_url, expires_at], properties: { session_id: { type: string }, redirect_url: { type: string, format: uri }, expires_at: { type: string, format: date-time } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /verification-sessions/exchange-token:
+    post:
+      summary: The KYC site swaps the one-time code for its cookie
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [grant], properties: { grant: { type: string, minLength: 43, maxLength: 43 } } } } } }
+      responses: { "204": { description: Cookie set }, default: { $ref: "#/components/responses/Error" } }
+  /verification-sessions/{sessionId}:
+    get:
+      summary: Get a session
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      responses: { "200": { $ref: "#/components/responses/Session" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-sessions/{sessionId}/revoke:
+    post:
+      summary: End a session, for example after a password change
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      responses: { "200": { $ref: "#/components/responses/Session" }, default: { $ref: "#/components/responses/Error" } }
+  /invitations/{token}:
+    get:
+      summary: Where the e-mail link leads. It opens no session and names nobody
+      security: []
+      responses: { "200": { description: Platform name and addresses, content: { application/json: { schema: { type: object, required: [platform, login_url, support_url, language], properties: { platform: { type: string }, login_url: { type: string }, support_url: { type: string }, language: { $ref: "#/components/schemas/Language" } } } } } }, default: { $ref: "#/components/responses/Error" } }
+
+  # ---- The user's own verification
+  /me/verification:
+    get:
+      summary: Everything the current screen needs
+      security: [{ userSession: [] }]
+      responses: { "200": { description: Case, steps and current step }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/consents:
+    post:
+      summary: Privacy (required) and face check (may be declined)
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [privacy, biometric, language], properties: { privacy: { type: boolean }, biometric: { type: boolean }, language: { $ref: "#/components/schemas/Language" } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/device-check:
+    post:
+      summary: The camera works
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [camera], properties: { camera: { type: boolean } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/document:
+    post:
+      summary: Which document
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [country, type], properties: { country: { type: string, pattern: "^[A-Z]{2}$" }, type: { type: string, enum: [NATIONAL_ID, PASSPORT, RESIDENCE_PERMIT] } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/image:
+    post:
+      summary: One photo, at most 12 MB, as the request body
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary, description: "JPEG, PNG or WebP" } } } }
+      responses: { "200": { description: Kept or to be repeated, content: { application/json: { schema: { type: object, required: [accepted, problem], properties: { accepted: { type: boolean }, problem: { type: [string, "null"], enum: [TOO_SMALL, TOO_DARK, TOO_BRIGHT, BLURRED, null] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/details:
+    post:
+      summary: The details as the user reads them on the document. Any script of digits
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [full_name, date_of_birth, document_number, calendar], properties: { full_name: { type: string, maxLength: 200 }, date_of_birth: { type: string }, document_number: { type: string, maxLength: 64 }, expiry_date: { type: string }, calendar: { type: string, enum: [gregorian, persian] } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /me/support-requests:
+    post:
+      summary: Ask for help, for another way, or report a private concern
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [kind], properties: { kind: { type: string, enum: [HELP, HUMAN_ALTERNATIVE, PRIVATE_CONCERN] } } } } } }
+      responses: { "202": { description: Reviewers will see it }, default: { $ref: "#/components/responses/Error" } }
+
+  # ---- Reviewers
+  /admin/sign-in:
+    post:
+      summary: Password and authenticator code together
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [email, password, code], properties: { email: { type: string, format: email }, password: { type: string }, code: { type: string, pattern: "^\\d{6}$" } } } } } }
+      responses: { "204": { description: Cookie set }, default: { $ref: "#/components/responses/Error" } }
+  /admin/sign-out:
+    post: { summary: End the session, security: [{ adminSession: [] }], responses: { "204": { description: Cookie removed }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/me:
+    get: { summary: "Name, role and what the role may do", security: [{ adminSession: [] }], responses: { "200": { description: Administrator }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/cases:
+    get:
+      summary: The review list, longest waiting first
+      security: [{ adminSession: [] }]
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/CaseStatus" } }
+        - { name: help, in: query, schema: { type: boolean }, description: Only cases with an open request for help }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses: { "200": { description: Page of cases }, default: { $ref: "#/components/responses/Error" } }
+  /admin/cases/{caseId}:
+    get: { summary: Everything for the decision except the pictures. Every view is audited, security: [{ adminSession: [] }], responses: { "200": { description: Case for review }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/cases/{caseId}/notes:
+    post:
+      summary: Add an internal note
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string, maxLength: 4000 } } } } } }
+      responses: { "201": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /admin/support-requests/{supportRequestId}/handled:
+    post: { summary: Mark a request for help as answered, security: [{ adminSession: [] }], responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } } }
+  /evidence/{evidenceId}/access-token:
+    post:
+      summary: A link for one view within 60 seconds, by this administrator only. The reason is recorded
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 5, maxLength: 200 } } } } } }
+      responses: { "201": { description: Link, content: { application/json: { schema: { type: object, required: [url, expires_at], properties: { url: { type: string, format: uri }, expires_at: { type: string, format: date-time } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /evidence-content/{token}:
+    get: { summary: The picture, drawn again from its pixels, security: [{ adminSession: [] }], responses: { "200": { description: Picture, content: { image/jpeg: { schema: { type: string, format: binary } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/webhook-deliveries:
+    get: { summary: The latest 100 deliveries, security: [{ adminSession: [] }], responses: { "200": { description: Deliveries }, default: { $ref: "#/components/responses/Error" } } }
+  /admin/webhook-deliveries/{deliveryId}/redeliver:
+    post: { summary: Send one again with the same event id, security: [{ adminSession: [] }], responses: { "202": { description: Queued }, default: { $ref: "#/components/responses/Error" } } }
+  /keys:
+    get: { summary: Public keys for checking our webhooks, security: [], responses: { "200": { description: Keys, content: { application/json: { schema: { type: array, items: { type: object, required: [key_id, public_key], properties: { key_id: { type: string }, public_key: { type: string, description: PEM } } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+
+components:
+  securitySchemes:
+    signedRequest: { type: apiKey, in: header, name: X-WB-Signature, description: "Ed25519, together with X-WB-Key-Id, X-WB-Timestamp and X-WB-Nonce" }
+    userSession: { type: apiKey, in: cookie, name: __Host-kyc_session, description: "POST also needs the site's exact Origin and `X-KYC-CSRF: 1`" }
+    adminSession: { type: apiKey, in: cookie, name: __Host-kyc_admin, description: "POST also needs the admin site's exact Origin and `X-KYC-CSRF: 1`" }
+  requestBodies:
+    Decision:
+      required: true
+      content: { application/json: { schema: { type: object, required: [expected_version, reason_code], properties: { expected_version: { type: integer, minimum: 1, description: "The case_version you looked at. If it has changed: 409 VERSION_CONFLICT" }, reason_code: { $ref: "#/components/schemas/Code" } } } } }
+  responses:
+    Case: { description: Case, content: { application/json: { schema: { $ref: "#/components/schemas/Case" } } } }
+    Session: { description: Session, content: { application/json: { schema: { type: object, required: [id, case_id, status, expires_at], properties: { id: { type: string }, case_id: { type: string }, status: { type: string, enum: [CREATED, ACTIVE, DISCONNECTED, ENDED, EXPIRED, REVOKED] }, expires_at: { type: string, format: date-time } } } } } }
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                    enum: [CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CONSENT_REQUIRED, DATE_INVALID, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RATE_LIMITED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, VALIDATION_FAILED, VERSION_CONFLICT, WORKFLOW_UNSUPPORTED]
+                  message: { type: string }
+                  request_id: { type: string }
+                  details: { type: array, items: { type: object } }
+  schemas:
+    Code: { type: string, pattern: "^[A-Z][A-Z0-9_]{1,63}$" }
+    Language: { type: string, enum: [fa-IR, ar, en, fr] }
+    CaseStatus: { type: string, enum: [REQUIRED, INVITED, IN_PROGRESS, SUBMITTED, PROCESSING, UNDER_REVIEW, RESUBMISSION_REQUIRED, APPROVED, REJECTED, EXPIRED, CANCELLED, TECHNICAL_ERROR] }
+    StepType: { type: string, enum: [WELCOME, DEVICE_CHECK, DOCUMENT_SELECTION, DOCUMENT_FRONT, DOCUMENT_BACK, DOCUMENT_ANALYSIS, PASSIVE_LIVENESS, FACE_MATCHING, EVIDENCE_VALIDATION] }
+    StepStatus: { type: string, enum: [PENDING, ACTIVE, CAPTURED, CHECKING, PASSED, RETRY, NEEDS_REVIEW, NOT_APPLICABLE] }
+    RestrictionLevel: { type: string, enum: [NONE, NOTIFY_ONLY, WITHDRAWAL_BLOCKED, FINANCIAL_BLOCKED, GAMEPLAY_BLOCKED, RESTRICTED_ACCESS] }
+    CreateCase:
+      type: object
+      required: [external_user_id, reason_code, workflow_id, language]
+      properties:
+        external_user_id: { type: string, maxLength: 128 }
+        reason_code: { $ref: "#/components/schemas/Code" }
+        workflow_id: { type: string, maxLength: 64 }
+        language: { $ref: "#/components/schemas/Language" }
+        call_mode: { type: string, enum: [video, voice, guided], default: guided, description: "Only guided is available; the others answer 422 WORKFLOW_UNSUPPORTED" }
+        required_steps: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Code" }, description: "Steps you rely on. 422 when the workflow does not have one of them" }
+        due_at: { type: string, format: date-time }
+        contact: { type: object, properties: { email: { type: string, format: email } } }
+        notification_policy: { type: object, properties: { send_email: { type: boolean, default: true } } }
+        external_account_policy:
+          type: object
+          properties:
+            mandatory_verification: { type: boolean, default: true }
+            redirect_after_login: { type: boolean, default: true }
+            restriction_level: { $ref: "#/components/schemas/RestrictionLevel" }
+    StatusView:
+      type: object
+      required: [case_id, status, case_version, updated_at]
+      properties: { case_id: { type: string }, status: { $ref: "#/components/schemas/CaseStatus" }, case_version: { type: integer }, updated_at: { type: string, format: date-time } }
+    Case:
+      type: object
+      required: [case_id, status, case_version, updated_at, external_user_id, reason_code, workflow_id, workflow_version, language, due_at, created_at, steps]
+      properties:
+        case_id: { type: string }
+        status: { $ref: "#/components/schemas/CaseStatus" }
+        case_version: { type: integer }
+        updated_at: { type: string, format: date-time }
+        external_user_id: { type: string }
+        reason_code: { type: string }
+        workflow_id: { type: string }
+        workflow_version: { type: integer }
+        language: { $ref: "#/components/schemas/Language" }
+        due_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        steps: { type: array, items: { type: object, required: [id, type, status, attempts], properties: { id: { type: string }, type: { $ref: "#/components/schemas/StepType" }, status: { $ref: "#/components/schemas/StepStatus" }, attempts: { type: integer } } } }
+    Evidence:
+      type: object
+      required: [id, kind, sha256, version, superseded, deleted, created_at]
+      properties: { id: { type: string }, kind: { type: string, enum: [DOCUMENT_FRONT, DOCUMENT_BACK, SELFIE] }, sha256: { type: string }, version: { type: integer }, superseded: { type: boolean }, deleted: { type: boolean }, created_at: { type: string, format: date-time } }

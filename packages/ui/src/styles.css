@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "@fontsource-variable/vazirmatn";
+@source "./";
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-card: var(--card);
+  --color-raise: var(--raise);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-main: var(--main);
+  --color-on-main: var(--on-main);
+  --color-bad: var(--bad);
+  --color-warn: var(--warn);
+  --font-sans: "Vazirmatn Variable", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #eef2f7; --card: #fff; --raise: #f3f6fa; --line: #c3cfdd; --ink: #0f1c30; --soft: #4b5d74;
+  --main: #0f766e; --on-main: #fff; --bad: #b91c1c; --warn: #92400e;
+}
+.dark {
+  color-scheme: dark;
+  --bg: #08111f; --card: #0f1c30; --raise: #16263e; --line: #31496a; --ink: #f2f6fb; --soft: #b4c2d4;
+  --main: #2dd4bf; --on-main: #04211d; --bad: #f87171; --warn: #fbbf24;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    color-scheme: dark;
+    --bg: #08111f; --card: #0f1c30; --raise: #16263e; --line: #31496a; --ink: #f2f6fb; --soft: #b4c2d4;
+    --main: #2dd4bf; --on-main: #04211d; --bad: #f87171; --warn: #fbbf24;
+  }
+}
+
+body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); line-height: 1.65; }
+:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
+/* A heading is focused by script when a screen changes, so that it is read out. It is not a control. */
+h1:focus { outline: none; }
+dialog::backdrop { background: rgb(0 0 0 / 60%); }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

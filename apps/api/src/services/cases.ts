@@ -1,0 +1,234 @@
+import { ApiError, cipherFor, notFound, publicId, type App, type Prisma, type Tx } from "../core/app.js";
+import { uuid } from "../core/crypto.js";
+import {
+  canTransition, EVENT_FOR_STATUS, OPEN_STATUSES, readyToApprove, REPEATABLE_STEPS, stepsToReopen, USER_STATUSES,
+  type CaseStatus, type StepType, type WorkflowDefinition,
+} from "../domain/workflow.js";
+import type { Case, ExternalUser, Step, Tenant, WorkflowVersion } from "../gen/client.js";
+import { queueNotification } from "./notifications.js";
+import { audit, timeline, type Actor } from "./records.js";
+
+export type FullCase = Case & { steps: Step[]; externalUser: ExternalUser; workflowVersion: WorkflowVersion };
+const FULL = { steps: { orderBy: { position: "asc" } }, externalUser: true, workflowVersion: true } satisfies Prisma.CaseInclude;
+
+export const definitionOf = (c: { workflowVersion: WorkflowVersion }): WorkflowDefinition => c.workflowVersion.definition as unknown as WorkflowDefinition;
+
+export async function loadCase(tx: Tx, id: string): Promise<FullCase> {
+  const found = await tx.case.findUnique({ where: { id }, include: FULL });
+  if (!found) throw notFound();
+  return found;
+}
+
+/** Same as loadCase, but the case cannot change until the transaction ends. Used before every write. */
+export async function lockCase(tx: Tx, id: string): Promise<FullCase> {
+  await tx.$queryRaw`select id from cases where id = ${id}::uuid for update`;
+  return loadCase(tx, id);
+}
+
+/**
+ * The only function that changes a case status. The status, its history, the audit entry
+ * and the outgoing event are one transaction: either all of them exist or none do.
+ */
+export async function transition(
+  app: App, tx: Tx, tenant: Tenant, current: FullCase, to: CaseStatus, actor: Actor, patch: Prisma.CaseUncheckedUpdateInput = {}, data: Prisma.InputJsonObject = {},
+): Promise<FullCase> {
+  if (!canTransition(current.status, to, actor.type)) {
+    throw new ApiError(409, "INVALID_TRANSITION", `A case cannot go from ${current.status} to ${to}.`);
+  }
+  const changed = await tx.case.updateMany({
+    where: { id: current.id, version: current.version },
+    data: { ...patch, status: to, version: { increment: 1 }, updatedAt: app.now() },
+  });
+  if (changed.count !== 1) throw new ApiError(409, "VERSION_CONFLICT", "The case has changed. Load it again.");
+  const next = await loadCase(tx, current.id);
+  await timeline(app, tx, tenant.id, next.id, EVENT_FOR_STATUS[to], actor, data);
+  await audit(app, tx, {
+    tenantId: tenant.id, actor, action: "case.status", targetType: "case", targetId: publicId("case", next.id), caseId: next.id, data: { from: current.status, to, ...data },
+  });
+  await emit(app, tx, tenant, next);
+  return next;
+}
+
+async function emit(app: App, tx: Tx, tenant: Tenant, c: FullCase): Promise<void> {
+  const id = uuid();
+  const payload = {
+    id: publicId("evt", id),
+    type: EVENT_FOR_STATUS[c.status],
+    version: 1,
+    occurred_at: app.now().toISOString(),
+    tenant: tenant.slug,
+    data: { case_id: publicId("case", c.id), external_user_id: c.externalUser.externalId, status: c.status, case_version: c.version },
+  };
+  await tx.outboxEvent.create({ data: { id, tenantId: tenant.id, caseId: c.id, type: payload.type, payload, createdAt: app.now() } });
+  const endpoints = await tx.webhookEndpoint.findMany({ where: { disabledAt: null } });
+  for (const endpoint of endpoints) {
+    await tx.webhookDelivery.create({ data: { id: uuid(), tenantId: tenant.id, eventId: id, endpointId: endpoint.id, nextAttemptAt: app.now() } });
+  }
+}
+
+export interface CreateCaseInput {
+  external_user_id: string;
+  reason_code: string;
+  workflow_id: string;
+  language: string;
+  call_mode: string;
+  required_steps?: string[];
+  due_at?: Date;
+  contact?: { email?: string };
+  notification_policy?: { send_email?: boolean };
+  external_account_policy?: { mandatory_verification?: boolean; redirect_after_login?: boolean; restriction_level?: string };
+}
+
+export async function createCase(app: App, tx: Tx, tenant: Tenant, input: CreateCaseInput, actor: Actor): Promise<{ created: boolean; case: FullCase }> {
+  if (input.due_at && input.due_at <= app.now()) throw new ApiError(400, "VALIDATION_FAILED", "due_at is in the past.");
+  if (input.call_mode !== "guided") throw new ApiError(422, "WORKFLOW_UNSUPPORTED", `Call mode ${input.call_mode} is not available yet.`);
+  const workflow = await tx.workflow.findUnique({
+    where: { tenantId_key: { tenantId: tenant.id, key: input.workflow_id } }, include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+  });
+  const version = workflow?.versions[0];
+  if (!workflow || !version) throw new ApiError(422, "WORKFLOW_UNSUPPORTED", "Unknown workflow.");
+  const definition = version.definition as unknown as WorkflowDefinition;
+  const available = definition.steps.map((s) => s.type as string);
+  const missing = (input.required_steps ?? []).filter((type) => !available.includes(type));
+  // Refused, not ignored: a caller must never believe that a check runs when it does not.
+  if (missing.length) throw new ApiError(422, "WORKFLOW_UNSUPPORTED", "The workflow does not have these steps.", missing.map((step) => ({ step })));
+
+  const user = await tx.externalUser.upsert({
+    where: { tenantId_externalId: { tenantId: tenant.id, externalId: input.external_user_id } },
+    create: { id: uuid(), tenantId: tenant.id, externalId: input.external_user_id },
+    update: {},
+  });
+  await tx.$queryRaw`select id from external_users where id = ${user.id}::uuid for update`;
+  if (input.contact?.email) {
+    await tx.externalUser.update({ where: { id: user.id }, data: { emailEnc: cipherFor(app, tenant).text(input.contact.email, `user:${user.id}:email`) } });
+  }
+  const open = await tx.case.findFirst({ where: { externalUserId: user.id, workflowKey: workflow.key, status: { in: OPEN_STATUSES } } });
+  if (open) return { created: false, case: await loadCase(tx, open.id) };
+
+  const id = uuid();
+  const policy = input.external_account_policy ?? {};
+  await tx.case.create({
+    data: {
+      id, tenantId: tenant.id, externalUserId: user.id, workflowVersionId: version.id, workflowKey: workflow.key,
+      reasonCode: input.reason_code, language: input.language, callMode: input.call_mode, dueAt: input.due_at ?? null,
+      mandatory: policy.mandatory_verification ?? true, redirectAfterLogin: policy.redirect_after_login ?? true,
+      restrictionLevel: policy.restriction_level ?? "NONE", sendEmail: input.notification_policy?.send_email ?? true,
+      createdAt: app.now(), updatedAt: app.now(),
+      steps: { create: definition.steps.map((s, position) => ({ id: uuid(), type: s.type, position, maxAttempts: s.maxAttempts })) },
+    },
+  });
+  const created = await loadCase(tx, id);
+  await timeline(app, tx, tenant.id, id, EVENT_FOR_STATUS.REQUIRED, actor, { reason_code: input.reason_code });
+  await audit(app, tx, { tenantId: tenant.id, actor, action: "case.create", targetType: "case", targetId: publicId("case", id), caseId: id, data: { reason_code: input.reason_code, workflow: workflow.key, workflow_version: version.version } });
+  await emit(app, tx, tenant, created);
+  if (created.sendEmail) await queueNotification(app, tx, created, "INVITATION", "first");
+  return { created: true, case: created };
+}
+
+function expectVersion(c: FullCase, expected: number): void {
+  if (c.version !== expected) throw new ApiError(409, "VERSION_CONFLICT", "The case has changed. Load it again.");
+}
+
+/** Approve or reject. Reachable only with an administrator session; the state machine refuses every other actor as well. */
+export async function decide(app: App, tx: Tx, tenant: Tenant, id: string, decision: "APPROVED" | "REJECTED", input: { expected_version: number; reason_code: string }, actor: Actor): Promise<FullCase> {
+  const c = await lockCase(tx, id);
+  if (c.status !== "UNDER_REVIEW") throw new ApiError(409, "CASE_NOT_REVIEWABLE", "The case is not under review.");
+  expectVersion(c, input.expected_version);
+  if (decision === "APPROVED" && !readyToApprove(c.steps)) throw new ApiError(409, "CASE_INCOMPLETE", "A required step is not finished.");
+  const next = await transition(app, tx, tenant, c, decision, actor, { decidedAt: app.now(), decidedById: actor.id, decisionReason: input.reason_code }, { reason_code: input.reason_code });
+  await scheduleDeletion(app, tx, tenant, next);
+  await queueNotification(app, tx, next, decision, String(next.version));
+  return next;
+}
+
+/** An unfinished case has no decision to justify, so its files go soon. */
+const ABANDONED_DAYS = 30;
+
+/** Retention starts when the case ends. Selfies are kept for less time than documents. */
+export async function scheduleDeletion(app: App, tx: Tx, tenant: Tenant, c: FullCase): Promise<void> {
+  const decided = c.status === "APPROVED" || c.status === "REJECTED";
+  const after = (days: number): Date => new Date(app.now().getTime() + days * 86_400_000);
+  await tx.evidence.updateMany({ where: { caseId: c.id, kind: "SELFIE", deletedAt: null }, data: { deleteAfter: after(decided ? tenant.selfieRetentionDays : ABANDONED_DAYS) } });
+  await tx.evidence.updateMany({ where: { caseId: c.id, kind: { not: "SELFIE" }, deletedAt: null }, data: { deleteAfter: after(decided ? tenant.evidenceRetentionDays : ABANDONED_DAYS) } });
+}
+
+export async function requestResubmission(
+  app: App, tx: Tx, tenant: Tenant, id: string, input: { expected_version: number; steps: { type: string; reason_code: string }[] }, actor: Actor,
+): Promise<FullCase> {
+  const c = await lockCase(tx, id);
+  if (c.status !== "UNDER_REVIEW") throw new ApiError(409, "CASE_NOT_REVIEWABLE", "The case is not under review.");
+  expectVersion(c, input.expected_version);
+  const reasons = new Map(input.steps.map((s) => [s.type, s.reason_code]));
+  const wrong = input.steps.filter((s) => {
+    const step = c.steps.find((x) => x.type === s.type);
+    return !(REPEATABLE_STEPS as string[]).includes(s.type) || step?.status === "NOT_APPLICABLE" || step?.code === "BIOMETRIC_DECLINED";
+  });
+  if (wrong.length) throw new ApiError(400, "VALIDATION_FAILED", "These steps cannot be repeated.", wrong.map((s) => ({ step: s.type })));
+
+  const reopen = stepsToReopen(input.steps.map((s) => s.type as StepType));
+  for (const step of c.steps) {
+    if (!reopen.includes(step.type as StepType)) continue;
+    // Someone who declined the face check is not asked for it again by a side door.
+    if (step.code === "BIOMETRIC_DECLINED") continue;
+    // The document's type decides whether it has a back, so that step stays out unless the type is chosen again.
+    if (step.status === "NOT_APPLICABLE" && !reasons.has("DOCUMENT_SELECTION")) continue;
+    await tx.step.update({ where: { id: step.id }, data: { status: "PENDING", attempts: 0, code: reasons.get(step.type) ?? null } });
+    // The old file is kept as history, and no longer counts.
+    await tx.evidence.updateMany({ where: { stepId: step.id, supersededAt: null }, data: { supersededAt: app.now() } });
+  }
+  const next = await transition(app, tx, tenant, c, "RESUBMISSION_REQUIRED", actor, {}, { steps: [...reasons.keys()] });
+  await queueNotification(app, tx, next, "RESUBMISSION", String(next.version));
+  return next;
+}
+
+export async function cancelCase(app: App, tx: Tx, tenant: Tenant, id: string, input: { expected_version: number; reason_code: string }, actor: Actor): Promise<FullCase> {
+  const c = await lockCase(tx, id);
+  expectVersion(c, input.expected_version);
+  const next = await transition(app, tx, tenant, c, "CANCELLED", actor, { decisionReason: input.reason_code }, { reason_code: input.reason_code });
+  await closeAccess(app, tx, next.id);
+  await scheduleDeletion(app, tx, tenant, next);
+  return next;
+}
+
+/** A later deadline. An expired case opens again; its finished steps are kept. */
+export async function extendCase(app: App, tx: Tx, tenant: Tenant, id: string, input: { expected_version: number; due_at: Date }, actor: Actor): Promise<FullCase> {
+  const c = await lockCase(tx, id);
+  expectVersion(c, input.expected_version);
+  if (input.due_at <= app.now()) throw new ApiError(400, "VALIDATION_FAILED", "due_at is in the past.");
+  if (c.status === "EXPIRED") {
+    const other = await tx.case.findFirst({ where: { externalUserId: c.externalUserId, workflowKey: c.workflowKey, status: { in: OPEN_STATUSES } } });
+    if (other) throw new ApiError(409, "CASE_ALREADY_OPEN", "The user already has another open case.");
+    await tx.evidence.updateMany({ where: { caseId: c.id, deletedAt: null }, data: { deleteAfter: null } });
+    const next = await transition(app, tx, tenant, c, "INVITED", actor, { dueAt: input.due_at });
+    if (next.sendEmail) await queueNotification(app, tx, next, "INVITATION", String(next.version));
+    return next;
+  }
+  if (!USER_STATUSES.includes(c.status)) throw new ApiError(409, "INVALID_TRANSITION", "This case has no deadline to extend.");
+  await tx.case.update({ where: { id: c.id }, data: { dueAt: input.due_at, version: { increment: 1 }, updatedAt: app.now() } });
+  await audit(app, tx, { tenantId: tenant.id, actor, action: "case.extend", targetType: "case", targetId: publicId("case", c.id), caseId: c.id, data: { due_at: input.due_at.toISOString() } });
+  return loadCase(tx, c.id);
+}
+
+/** Ends every way in: open sessions, unused grants and e-mail links. */
+export async function closeAccess(app: App, tx: Tx, caseId: string): Promise<void> {
+  await tx.session.updateMany({ where: { caseId, status: { in: ["CREATED", "ACTIVE", "DISCONNECTED"] } }, data: { status: "REVOKED" } });
+  await tx.invitation.updateMany({ where: { caseId, revokedAt: null }, data: { revokedAt: app.now() } });
+}
+
+export const statusView = (c: Case): object => ({
+  case_id: publicId("case", c.id), status: c.status, case_version: c.version, updated_at: c.updatedAt.toISOString(),
+});
+
+export function caseView(c: FullCase): object {
+  return {
+    ...statusView(c),
+    external_user_id: c.externalUser.externalId,
+    reason_code: c.reasonCode,
+    workflow_id: c.workflowKey,
+    workflow_version: c.workflowVersion.version,
+    language: c.language,
+    due_at: c.dueAt?.toISOString() ?? null,
+    created_at: c.createdAt.toISOString(),
+    steps: c.steps.map((s) => ({ id: publicId("step", s.id), type: s.type, status: s.status, attempts: s.attempts })),
+  };
+}

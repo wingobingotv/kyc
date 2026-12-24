@@ -1,0 +1,207 @@
+"use client";
+import Link from "next/link";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { useAction, useApi } from "@kyc/ui/api";
+import { Button, DataTable, Field, Notice, Title } from "@kyc/ui/parts";
+import { useI18n } from "@/i18n";
+import type { AuditEntry, CaseSummary, Page, Review, SupportRequest, TimelineEntry } from "@/types";
+import { Actions } from "./Actions";
+import { Files } from "./Files";
+import { Code, Failure, Status, useLoad } from "./load";
+import { useMe, usePageTitle } from "./Shell";
+
+const Panel = ({ title, children }: { title: string; children: ReactNode }): ReactNode => (
+  <section className="grid content-start gap-4 rounded-2xl border border-line bg-card p-5 *:min-w-0">
+    <h2 className="text-lg font-bold">{title}</h2>
+    {children}
+  </section>
+);
+
+export function CaseReview({ id }: { id: string }): ReactNode {
+  const { t, code, date, number } = useI18n();
+  const { may } = useMe();
+  // A platform administrator runs the case without seeing who the person is.
+  const { data: c, failure, reload } = useLoad<CaseSummary | Review>(may.openEvidence ? `/admin/cases/${id}` : `/verification-cases/${id}`);
+  usePageTitle(c?.external_user_id ?? t("cases.title"));
+  if (!c) return failure ? <Failure failure={failure} retry={reload} /> : <p role="status" className="text-soft">{t("loading")}</p>;
+
+  const review = "timeline" in c ? c : null;
+  const facts: [string, ReactNode][] = [
+    [t("status"), <Status key="s" value={c.status}>{code("status", c.status)}</Status>],
+    [t("case.reason"), code("reason", c.reason_code)],
+    [t("case.created"), date(c.created_at, true)],
+    ...(review?.submitted_at ? [[t("case.submitted"), date(review.submitted_at, true)] as [string, ReactNode]] : []),
+    ...(c.due_at ? [[t("case.due"), date(c.due_at, true)] as [string, ReactNode]] : []),
+    ...(review?.decision ? [[t("decision"), <span key="d">{code("why", review.decision.reason_code)}<br /><span className="text-sm text-soft">{t("decision.by", { name: review.decision.by ?? "–", date: date(review.decision.at, true) })}</span></span>] as [string, ReactNode]] : []),
+  ];
+  return (
+    <>
+      <div>
+        <Link href="/" className="text-sm text-main underline underline-offset-4">{t("nav.cases")}</Link>
+        <Title><Code>{c.external_user_id}</Code></Title>
+        <p className="text-sm text-soft"><Code>{c.case_id}</Code></p>
+      </div>
+      <Failure failure={failure} retry={reload} />
+      <dl className="grid gap-4 rounded-2xl border border-line bg-card p-5 sm:grid-cols-2 lg:grid-cols-3">
+        {facts.map(([name, value]) => <div key={name}><dt className="text-sm text-soft">{name}</dt><dd>{value}</dd></div>)}
+      </dl>
+      {review ? <Support items={review.support_requests} onDone={reload} /> : <Notice>{t("case.limited")}</Notice>}
+      {c.status === "UNDER_REVIEW" && may.decide && c.steps.some((s) => s.code === "NOT_CONFIGURED") ? <Notice tone="warn">{t("manual")}</Notice> : null}
+      {review ? (
+        <div className="grid gap-5 xl:grid-cols-2 *:min-w-0">
+          <Panel title={t("details")}>
+            {review.document ? (
+              <>
+                <p>{t("details.document")}: <strong>{code("document", review.document.type)}</strong> (<Code>{review.document.country}</Code>)</p>
+                <DataTable
+                  caption={t("details")} rows={review.document.fields} rowKey={(f) => f.name} empty={t("details.empty")}
+                  columns={[
+                    { key: "name", header: t("field"), cell: (f) => code("field", f.name) },
+                    { key: "original", header: t("field.original"), cell: (f) => <bdi className="font-semibold">{f.original}</bdi> },
+                    { key: "normalized", header: t("field.normalized"), cell: (f) => <bdi>{f.normalized}</bdi> },
+                    { key: "check", header: t("note"), cell: (f) => (f.check ? <span className="text-warn">{code("code", f.check)}</span> : "–") },
+                  ]}
+                />
+              </>
+            ) : <p className="text-soft">{t("details.empty")}</p>}
+          </Panel>
+          <Panel title={t("files")}><Files items={review.evidence} /></Panel>
+        </div>
+      ) : null}
+
+      <Actions c={c} onDone={reload} />
+
+      <Panel title={t("steps")}>
+        <DataTable
+          caption={t("steps")} rows={c.steps} rowKey={(s) => s.id} empty="–"
+          columns={[
+            { key: "type", header: t("step"), cell: (s) => code("step", s.type) },
+            { key: "status", header: t("status"), nowrap: true, cell: (s) => <Status value={s.status}>{code("stepStatus", s.status)}</Status> },
+            { key: "attempts", header: t("attempts"), align: "end", cell: (s) => number(s.attempts) },
+            ...(review ? [{ key: "code", header: t("note"), cell: (s: Review["steps"][number]) => (s.code ? code("code", s.code) : "–") }] : []),
+          ]}
+        />
+      </Panel>
+
+      {review ? (
+        <>
+          <Notes c={review} onDone={reload} />
+          <Panel title={t("consents")}>
+            <DataTable
+              caption={t("consents")} rows={review.consents} rowKey={(x) => `${x.kind}-${x.at}`} empty="–"
+              columns={[
+                { key: "kind", header: t("consents"), cell: (x) => code("consent", x.kind) },
+                { key: "accepted", header: t("decision"), nowrap: true, cell: (x) => t(x.accepted ? "consent.yes" : "consent.no") },
+                { key: "version", header: t("consent.version"), nowrap: true, cell: (x) => <Code>{x.version} · {x.language}</Code> },
+                { key: "at", header: t("time"), nowrap: true, cell: (x) => date(x.at, true) },
+              ]}
+            />
+          </Panel>
+          <History items={review.timeline} />
+        </>
+      ) : null}
+      {may.audit ? <Audit id={c.case_id} /> : null}
+    </>
+  );
+}
+
+function Support({ items, onDone }: { items: SupportRequest[]; onDone: () => void }): ReactNode {
+  const { t, code, date } = useI18n();
+  const api = useApi();
+  const { busy, failure, run } = useAction();
+  if (items.length === 0) return null;
+  return (
+    <Panel title={t("help")}>
+      <Failure failure={failure} />
+      <DataTable
+        caption={t("help")} rows={items} rowKey={(s) => s.id} empty="–"
+        columns={[
+          { key: "kind", header: t("help"), cell: (s) => <span className={s.handled_at ? "" : "font-semibold"}>{code("help", s.kind)}</span> },
+          { key: "at", header: t("time"), nowrap: true, cell: (s) => date(s.at, true) },
+          { key: "state", header: t("status"), nowrap: true, cell: (s) => (s.handled_at ? `${t("help.done")} · ${date(s.handled_at, true)}` : <span className="font-semibold text-warn">{t("help.open")}</span>) },
+          { key: "act", header: t("actions"), headerHidden: true, align: "end", nowrap: true, cell: (s) => (s.handled_at ? null : <Button kind="plain" small busy={busy} aria-label={`${t("help.handled")}: ${code("help", s.kind)}, ${date(s.at, true)}`} onClick={() => run(async () => { await api.post(`/admin/support-requests/${s.id}/handled`); onDone(); })}>{t("help.handled")}</Button>) },
+        ]}
+      />
+    </Panel>
+  );
+}
+
+function Notes({ c, onDone }: { c: Review; onDone: () => void }): ReactNode {
+  const { t, date } = useI18n();
+  const api = useApi();
+  const { busy, failure, run } = useAction();
+  const [text, setText] = useState("");
+  const submit = (e: FormEvent): void => {
+    e.preventDefault();
+    run(async () => {
+      await api.post(`/admin/cases/${c.case_id}/notes`, { text });
+      setText("");
+      onDone();
+    });
+  };
+  return (
+    <Panel title={t("notes")}>
+      {c.notes.length ? (
+        <ul className="grid gap-3">{c.notes.map((n) => <li key={`${n.at}-${n.by}`} className="rounded-xl bg-raise px-4 py-3"><p className="text-sm text-soft"><bdi>{n.by}</bdi> · {date(n.at, true)}</p><p dir="auto" className="whitespace-pre-wrap">{n.text}</p></li>)}</ul>
+      ) : <p className="text-soft">{t("notes.empty")}</p>}
+      <form onSubmit={submit} className="grid gap-3">
+        <Field label={t("notes.label")}>{(p) => <textarea {...p} dir="auto" rows={3} maxLength={4000} required value={text} onChange={(e) => setText(e.target.value)} className="w-full rounded-xl border border-line bg-card p-3" />}</Field>
+        <Failure failure={failure} />
+        <Button type="submit" kind="plain" busy={busy} disabled={!text.trim()} className="justify-self-start">{t("notes.add")}</Button>
+      </form>
+    </Panel>
+  );
+}
+
+function History({ items }: { items: TimelineEntry[] }): ReactNode {
+  const { t, code, date } = useI18n();
+  /** A change of status is named after the status it led to. */
+  const what = (e: TimelineEntry): string => {
+    const [, status] = e.type.split("verification.");
+    return status ? code("status", status === "started" ? "IN_PROGRESS" : status.toUpperCase()) : code("event", e.type);
+  };
+  const detail = ({ data }: TimelineEntry): string => [
+    data.step ? code("step", data.step) : null, data.status ? code("stepStatus", data.status) : null, data.code ? code("code", data.code) : null,
+    ...(data.steps ?? []).map((s) => code("step", s)), data.reason_code ? (code("why", data.reason_code) === data.reason_code ? code("reason", data.reason_code) : code("why", data.reason_code)) : null,
+  ].filter(Boolean).join(" · ");
+  return (
+    <Panel title={t("history")}>
+      <DataTable
+        caption={t("history")} rows={items.map((e, i) => ({ ...e, key: String(i) }))} rowKey={(e) => e.key} empty="–"
+        columns={[
+          { key: "at", header: t("time"), nowrap: true, cell: (e) => date(e.at, true) },
+          { key: "what", header: t("history.event"), nowrap: true, cell: what },
+          { key: "detail", header: t("note"), cell: (e) => detail(e) || "–" },
+          { key: "who", header: t("history.actor"), nowrap: true, cell: (e) => code("actor", e.actor) },
+        ]}
+      />
+    </Panel>
+  );
+}
+
+function Audit({ id }: { id: string }): ReactNode {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  return <Panel title={t("audit")}>{open ? <AuditTable id={id} /> : <Button kind="plain" className="justify-self-start" onClick={() => setOpen(true)}>{t("audit.show")}</Button>}</Panel>;
+}
+function AuditTable({ id }: { id: string }): ReactNode {
+  const { t, code, date } = useI18n();
+  const [cursor, setCursor] = useState("");
+  const { data, failure, reload } = useLoad<Page<AuditEntry>>(`/verification-cases/${id}/audit-events${cursor ? `?cursor=${cursor}` : ""}`);
+  if (!data) return failure ? <Failure failure={failure} retry={reload} /> : <p role="status" className="text-soft">{t("loading")}</p>;
+  return (
+    <>
+      <DataTable
+        caption={t("audit")} rows={data.items} rowKey={(e) => String(e.seq)} empty="–"
+        columns={[
+          { key: "seq", header: "#", align: "end", cell: (e) => <Code>{e.seq}</Code> },
+          { key: "at", header: t("time"), nowrap: true, cell: (e) => date(e.at, true) },
+          { key: "action", header: t("audit.action"), cell: (e) => <Code>{e.action}</Code> },
+          { key: "actor", header: t("audit.actor"), cell: (e) => <>{code("actor", e.actor_type)}{e.actor_id ? <><br /><Code>{e.actor_id}</Code></> : null}</> },
+          { key: "hash", header: t("audit.fingerprint"), nowrap: true, cell: (e) => <span title={e.hash}><Code>{e.hash.slice(0, 16)}…</Code></span> },
+        ]}
+      />
+      {data.next_cursor ? <Button kind="plain" className="justify-self-start" onClick={() => setCursor(data.next_cursor!)}>{t("more")}</Button> : null}
+    </>
+  );
+}

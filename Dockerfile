@@ -1,0 +1,63 @@
+# One file, one image per service: `--target api | web | admin | simulator`.
+FROM node:24-bookworm-slim AS base
+# openssl: Prisma's migration engine. ca-certificates: webhooks and mail.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+ENV NEXT_TELEMETRY_DISABLED=1 CHECKPOINT_DISABLE=1
+WORKDIR /app
+
+FROM base AS manifests
+COPY package.json package-lock.json ./
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+COPY apps/admin/package.json apps/admin/
+COPY apps/platform-simulator/package.json apps/platform-simulator/
+COPY packages/ui/package.json packages/ui/
+
+FROM manifests AS source
+RUN npm ci
+COPY . .
+
+# ---- API, worker, setup and command line: the same image with another command
+FROM source AS build-api
+RUN npm run build -w @kyc/api
+
+FROM manifests AS packages-api
+RUN npm ci --omit=dev -w @kyc/api && mkdir -p apps/api/node_modules
+
+FROM base AS api
+ENV NODE_ENV=production
+COPY --from=packages-api /app/node_modules ./node_modules
+COPY --from=packages-api /app/apps/api/node_modules ./apps/api/node_modules
+COPY --from=build-api /app/apps/api/dist ./apps/api/dist
+COPY apps/api/package.json apps/api/prisma.config.ts ./apps/api/
+COPY apps/api/prisma ./apps/api/prisma
+WORKDIR /app/apps/api
+USER node
+CMD ["node", "--enable-source-maps", "dist/main.js"]
+
+# ---- The two sites
+FROM source AS build-web
+RUN npm run build -w @kyc/web
+FROM base AS web
+ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
+COPY --from=build-web --chown=node /app/apps/web/.next/standalone ./
+COPY --from=build-web --chown=node /app/apps/web/.next/static ./apps/web/.next/static
+USER node
+CMD ["node", "apps/web/server.js"]
+
+FROM source AS build-admin
+RUN npm run build -w @kyc/admin
+FROM base AS admin
+ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
+COPY --from=build-admin --chown=node /app/apps/admin/.next/standalone ./
+COPY --from=build-admin --chown=node /app/apps/admin/.next/static ./apps/admin/.next/static
+USER node
+CMD ["node", "apps/admin/server.js"]
+
+# ---- Test platform. It has no packages of its own.
+FROM base AS simulator
+ENV NODE_ENV=production PORT=8090
+COPY apps/platform-simulator/package.json ./
+COPY apps/platform-simulator/src ./src
+USER node
+CMD ["node", "src/server.ts"]

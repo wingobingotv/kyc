@@ -1,0 +1,591 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/gen"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Every tenant-owned table carries tenant_id, has row-level security, and refers to its
+// parents by (tenant_id, id) so a row can never point at another tenant's row.
+// The security rules themselves are in the migration.
+
+enum CaseStatus {
+  REQUIRED
+  INVITED
+  IN_PROGRESS
+  SUBMITTED
+  PROCESSING
+  UNDER_REVIEW
+  RESUBMISSION_REQUIRED
+  APPROVED
+  REJECTED
+  EXPIRED
+  CANCELLED
+  TECHNICAL_ERROR
+}
+
+enum StepStatus {
+  PENDING
+  ACTIVE
+  CAPTURED
+  CHECKING
+  PASSED
+  RETRY
+  NEEDS_REVIEW
+  NOT_APPLICABLE
+}
+
+enum SessionStatus {
+  CREATED
+  ACTIVE
+  DISCONNECTED
+  ENDED
+  EXPIRED
+  REVOKED
+}
+
+enum DeliveryStatus {
+  QUEUED
+  SENT
+  FAILED
+  SUPPRESSED
+  DEAD
+}
+
+enum JobStatus {
+  QUEUED
+  SUCCEEDED
+  DEAD
+}
+
+enum Verdict {
+  PASS
+  FAIL
+  INCONCLUSIVE
+  NOT_CONFIGURED
+}
+
+enum AdminRole {
+  REVIEWER
+  SENIOR_REVIEWER
+  COMPLIANCE
+  TENANT_ADMIN
+}
+
+model Tenant {
+  id                    String   @id @db.Uuid
+  slug                  String   @unique
+  name                  String
+  loginUrl              String   @map("login_url")
+  supportUrl            String   @map("support_url")
+  returnOrigins         String[] @map("return_origins")
+  minimumAge            Int      @default(18) @map("minimum_age")
+  evidenceRetentionDays Int      @default(1825) @map("evidence_retention_days")
+  selfieRetentionDays   Int      @default(90) @map("selfie_retention_days")
+  reminderHours         Int[]    @default([72, 24]) @map("reminder_hours")
+  dataKeyWrapped        Bytes    @map("data_key_wrapped")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  keys      TenantKey[]
+  users     ExternalUser[]
+  workflows Workflow[]
+  admins    Admin[]
+  endpoints WebhookEndpoint[]
+
+  @@map("tenants")
+}
+
+model TenantKey {
+  keyId     String    @id @map("key_id")
+  tenantId  String    @map("tenant_id") @db.Uuid
+  publicKey String    @map("public_key")
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  tenant    Tenant    @relation(fields: [tenantId], references: [id])
+
+  @@map("tenant_keys")
+}
+
+model Nonce {
+  keyId     String   @map("key_id")
+  nonce     String
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([keyId, nonce])
+  @@index([expiresAt])
+  @@map("nonces")
+}
+
+model IdempotencyKey {
+  tenantId    String   @map("tenant_id") @db.Uuid
+  key         String
+  requestHash String   @map("request_hash")
+  statusCode  Int?     @map("status_code")
+  response    Json?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@id([tenantId, key])
+  @@index([createdAt])
+  @@map("idempotency_keys")
+}
+
+model ExternalUser {
+  id         String   @id @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  externalId String   @map("external_id")
+  emailEnc   Bytes?   @map("email_enc")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  tenant     Tenant   @relation(fields: [tenantId], references: [id])
+  cases      Case[]
+
+  @@unique([tenantId, externalId])
+  @@unique([tenantId, id])
+  @@map("external_users")
+}
+
+model Workflow {
+  id       String            @id @db.Uuid
+  tenantId String            @map("tenant_id") @db.Uuid
+  key      String
+  tenant   Tenant            @relation(fields: [tenantId], references: [id])
+  versions WorkflowVersion[]
+
+  @@unique([tenantId, key])
+  @@unique([tenantId, id])
+  @@map("workflows")
+}
+
+model WorkflowVersion {
+  id          String   @id @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  workflowId  String   @map("workflow_id") @db.Uuid
+  version     Int
+  definition  Json
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+  workflow    Workflow @relation(fields: [tenantId, workflowId], references: [tenantId, id])
+  cases       Case[]
+
+  @@unique([workflowId, version])
+  @@unique([tenantId, id])
+  @@map("workflow_versions")
+}
+
+model Case {
+  id                 String     @id @db.Uuid
+  tenantId           String     @map("tenant_id") @db.Uuid
+  externalUserId     String     @map("external_user_id") @db.Uuid
+  workflowVersionId  String     @map("workflow_version_id") @db.Uuid
+  workflowKey        String     @map("workflow_key")
+  status             CaseStatus @default(REQUIRED)
+  version            Int        @default(1)
+  reasonCode         String     @map("reason_code")
+  language           String
+  callMode           String     @map("call_mode")
+  mandatory          Boolean    @default(true)
+  redirectAfterLogin Boolean    @default(true) @map("redirect_after_login")
+  restrictionLevel   String     @map("restriction_level")
+  sendEmail          Boolean    @default(true) @map("send_email")
+  dueAt              DateTime?  @map("due_at") @db.Timestamptz(3)
+  submittedAt        DateTime?  @map("submitted_at") @db.Timestamptz(3)
+  decidedAt          DateTime?  @map("decided_at") @db.Timestamptz(3)
+  decidedById        String?    @map("decided_by_id") @db.Uuid
+  decisionReason     String?    @map("decision_reason")
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  externalUser    ExternalUser       @relation(fields: [tenantId, externalUserId], references: [tenantId, id])
+  workflowVersion WorkflowVersion    @relation(fields: [tenantId, workflowVersionId], references: [tenantId, id])
+  steps           Step[]
+  sessions        Session[]
+  evidence        Evidence[]
+  documents       IdentityDocument[]
+  results         EngineResult[]
+  consents        Consent[]
+  timeline        TimelineEvent[]
+  notes           AdminNote[]
+  notifications   Notification[]
+  invitations     Invitation[]
+  support         SupportRequest[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, dueAt])
+  @@index([tenantId, updatedAt])
+  @@map("cases")
+}
+
+model Step {
+  id          String        @id @db.Uuid
+  tenantId    String        @map("tenant_id") @db.Uuid
+  caseId      String        @map("case_id") @db.Uuid
+  type        String
+  status      StepStatus    @default(PENDING)
+  position    Int
+  maxAttempts Int           @map("max_attempts")
+  attempts    Int           @default(0)
+  /// Why the user has to repeat the step, or why a person has to look at it.
+  code        String?
+  updatedAt   DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  case        Case          @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  tries       StepAttempt[]
+  evidence    Evidence[]
+
+  @@unique([caseId, type])
+  @@unique([tenantId, id])
+  @@map("steps")
+}
+
+model StepAttempt {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  stepId    String   @map("step_id") @db.Uuid
+  sessionId String?  @map("session_id") @db.Uuid
+  outcome   String
+  code      String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  step      Step     @relation(fields: [tenantId, stepId], references: [tenantId, id])
+
+  @@index([stepId, createdAt])
+  @@map("step_attempts")
+}
+
+model Evidence {
+  id           String           @id @db.Uuid
+  tenantId     String           @map("tenant_id") @db.Uuid
+  caseId       String           @map("case_id") @db.Uuid
+  stepId       String           @map("step_id") @db.Uuid
+  kind         String
+  objectKey    String           @unique @map("object_key")
+  /// Hash of the original bytes, before encryption.
+  sha256       String
+  sizeBytes    Int              @map("size_bytes")
+  contentType  String           @map("content_type")
+  version      Int
+  supersededAt DateTime?        @map("superseded_at") @db.Timestamptz(3)
+  deleteAfter  DateTime?        @map("delete_after") @db.Timestamptz(3)
+  deletedAt    DateTime?        @map("deleted_at") @db.Timestamptz(3)
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  case         Case             @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  step         Step             @relation(fields: [tenantId, stepId], references: [tenantId, id])
+  access       EvidenceAccess[]
+
+  @@unique([stepId, kind, version])
+  @@unique([tenantId, id])
+  @@index([deleteAfter])
+  @@map("evidence")
+}
+
+model IdentityDocument {
+  id           String          @id @db.Uuid
+  tenantId     String          @map("tenant_id") @db.Uuid
+  caseId       String          @map("case_id") @db.Uuid
+  country      String          @db.Char(2)
+  type         String
+  supersededAt DateTime?       @map("superseded_at") @db.Timestamptz(3)
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  case         Case            @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  fields       DocumentField[]
+
+  @@unique([tenantId, id])
+  @@index([caseId])
+  @@map("identity_documents")
+}
+
+model DocumentField {
+  id            String           @id @db.Uuid
+  tenantId      String           @map("tenant_id") @db.Uuid
+  documentId    String           @map("document_id") @db.Uuid
+  name          String
+  originalEnc   Bytes            @map("original_enc")
+  normalizedEnc Bytes            @map("normalized_enc")
+  source        String
+  /// Result of a rule check on the value, for example CHECK_DIGIT_INVALID.
+  checkCode     String?          @map("check_code")
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  document      IdentityDocument @relation(fields: [tenantId, documentId], references: [tenantId, id])
+
+  @@index([documentId])
+  @@map("document_fields")
+}
+
+model EngineResult {
+  id               String   @id @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  caseId           String   @map("case_id") @db.Uuid
+  stepType         String   @map("step_type")
+  verdict          Verdict
+  /// Only ever a number the engine returned. Null when it returned none.
+  score            Float?
+  engine           String
+  engineVersion    String?  @map("engine_version")
+  modelVersion     String?  @map("model_version")
+  thresholdVersion String?  @map("threshold_version")
+  codes            String[]
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  case             Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+
+  @@index([caseId])
+  @@map("engine_results")
+}
+
+model Session {
+  id         String        @id @db.Uuid
+  tenantId   String        @map("tenant_id") @db.Uuid
+  caseId     String        @map("case_id") @db.Uuid
+  status     SessionStatus @default(CREATED)
+  tokenHash  Bytes?        @unique @map("token_hash")
+  returnUrl  String        @map("return_url")
+  expiresAt  DateTime      @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt DateTime?     @map("last_seen_at") @db.Timestamptz(3)
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  case       Case          @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  grants     AuthGrant[]
+
+  @@unique([tenantId, id])
+  @@index([caseId, status])
+  @@map("sessions")
+}
+
+model AuthGrant {
+  id        String    @id @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  sessionId String    @map("session_id") @db.Uuid
+  tokenHash Bytes     @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  session   Session   @relation(fields: [tenantId, sessionId], references: [tenantId, id])
+
+  @@map("auth_grants")
+}
+
+model Invitation {
+  id        String    @id @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  caseId    String    @map("case_id") @db.Uuid
+  tokenHash Bytes     @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  case      Case      @relation(fields: [tenantId, caseId], references: [tenantId, id])
+
+  @@index([caseId])
+  @@map("invitations")
+}
+
+model Consent {
+  id          String   @id @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  caseId      String   @map("case_id") @db.Uuid
+  kind        String
+  textVersion String   @map("text_version")
+  language    String
+  accepted    Boolean
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  case        Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+
+  @@index([caseId, kind, createdAt])
+  @@map("consents")
+}
+
+model SupportRequest {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  caseId    String   @map("case_id") @db.Uuid
+  kind      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  handledAt DateTime? @map("handled_at") @db.Timestamptz(3)
+  case      Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+
+  @@index([caseId])
+  @@map("support_requests")
+}
+
+model TimelineEvent {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  caseId    String   @map("case_id") @db.Uuid
+  type      String
+  actorType String   @map("actor_type")
+  data      Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  case      Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+
+  @@index([caseId, createdAt])
+  @@map("timeline_events")
+}
+
+model AuditHead {
+  tenantId String @id @map("tenant_id") @db.Uuid
+  seq      Int
+  hash     String
+
+  @@map("audit_heads")
+}
+
+model AuditEvent {
+  id         String   @id @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  seq        Int
+  actorType  String   @map("actor_type")
+  actorId    String?  @map("actor_id")
+  action     String
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id")
+  caseId     String?  @map("case_id") @db.Uuid
+  data       Json
+  createdAt  DateTime @map("created_at") @db.Timestamptz(3)
+  prevHash   String   @map("prev_hash")
+  hash       String
+
+  @@unique([tenantId, seq])
+  @@index([tenantId, caseId, seq])
+  @@map("audit_events")
+}
+
+model WebhookEndpoint {
+  id         String            @id @db.Uuid
+  tenantId   String            @map("tenant_id") @db.Uuid
+  url        String
+  disabledAt DateTime?         @map("disabled_at") @db.Timestamptz(3)
+  tenant     Tenant            @relation(fields: [tenantId], references: [id])
+  deliveries WebhookDelivery[]
+
+  @@unique([tenantId, id])
+  @@map("webhook_endpoints")
+}
+
+model OutboxEvent {
+  id         String            @id @db.Uuid
+  tenantId   String            @map("tenant_id") @db.Uuid
+  caseId     String            @map("case_id") @db.Uuid
+  type       String
+  payload    Json
+  createdAt  DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  deliveries WebhookDelivery[]
+
+  @@unique([tenantId, id])
+  @@index([caseId])
+  @@map("outbox_events")
+}
+
+model WebhookDelivery {
+  id             String          @id @db.Uuid
+  tenantId       String          @map("tenant_id") @db.Uuid
+  eventId        String          @map("event_id") @db.Uuid
+  endpointId     String          @map("endpoint_id") @db.Uuid
+  status         DeliveryStatus  @default(QUEUED)
+  attempts       Int             @default(0)
+  nextAttemptAt  DateTime        @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  lastStatusCode Int?            @map("last_status_code")
+  lastError      String?         @map("last_error")
+  deliveredAt    DateTime?       @map("delivered_at") @db.Timestamptz(3)
+  event          OutboxEvent     @relation(fields: [tenantId, eventId], references: [tenantId, id])
+  endpoint       WebhookEndpoint @relation(fields: [tenantId, endpointId], references: [tenantId, id])
+
+  @@unique([eventId, endpointId])
+  @@index([status, nextAttemptAt])
+  @@map("webhook_deliveries")
+}
+
+model Notification {
+  id            String         @id @db.Uuid
+  tenantId      String         @map("tenant_id") @db.Uuid
+  caseId        String         @map("case_id") @db.Uuid
+  kind          String
+  /// One message of a kind per case and occasion, however often it is asked for.
+  dedupeKey     String         @map("dedupe_key")
+  status        DeliveryStatus @default(QUEUED)
+  attempts      Int            @default(0)
+  nextAttemptAt DateTime       @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  lastError     String?        @map("last_error")
+  sentAt        DateTime?      @map("sent_at") @db.Timestamptz(3)
+  case          Case           @relation(fields: [tenantId, caseId], references: [tenantId, id])
+
+  @@unique([tenantId, dedupeKey])
+  @@index([status, nextAttemptAt])
+  @@map("notifications")
+}
+
+model Job {
+  id            String    @id @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  caseId        String    @map("case_id") @db.Uuid
+  kind          String
+  status        JobStatus @default(QUEUED)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  lastError     String?   @map("last_error")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([status, nextAttemptAt])
+  @@map("jobs")
+}
+
+model Admin {
+  id           String           @id @db.Uuid
+  tenantId     String           @map("tenant_id") @db.Uuid
+  email        String           @unique
+  name         String
+  role         AdminRole
+  passwordHash String           @map("password_hash")
+  totpEnc      Bytes            @map("totp_enc")
+  /// Last accepted time step, so a code cannot be used twice.
+  totpStep     Int              @default(0) @map("totp_step")
+  failures     Int              @default(0)
+  lockedUntil  DateTime?        @map("locked_until") @db.Timestamptz(3)
+  disabledAt   DateTime?        @map("disabled_at") @db.Timestamptz(3)
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  tenant       Tenant           @relation(fields: [tenantId], references: [id])
+  sessions     AdminSession[]
+  notes        AdminNote[]
+  access       EvidenceAccess[]
+
+  @@unique([tenantId, id])
+  @@map("admins")
+}
+
+model AdminSession {
+  id        String    @id @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  adminId   String    @map("admin_id") @db.Uuid
+  tokenHash Bytes     @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  admin     Admin     @relation(fields: [tenantId, adminId], references: [tenantId, id])
+
+  @@map("admin_sessions")
+}
+
+model AdminNote {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  caseId    String   @map("case_id") @db.Uuid
+  adminId   String   @map("admin_id") @db.Uuid
+  bodyEnc   Bytes    @map("body_enc")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  case      Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  admin     Admin    @relation(fields: [tenantId, adminId], references: [tenantId, id])
+
+  @@index([caseId])
+  @@map("admin_notes")
+}
+
+model EvidenceAccess {
+  id         String    @id @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  evidenceId String    @map("evidence_id") @db.Uuid
+  adminId    String    @map("admin_id") @db.Uuid
+  reason     String
+  tokenHash  Bytes     @unique @map("token_hash")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt     DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  evidence   Evidence  @relation(fields: [tenantId, evidenceId], references: [tenantId, id])
+  admin      Admin     @relation(fields: [tenantId, adminId], references: [tenantId, id])
+
+  @@index([evidenceId])
+  @@map("evidence_access")
+}

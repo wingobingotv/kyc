@@ -1,0 +1,9 @@
+{
+  "INVITATION": { "subject": "Vérifiez votre compte {{platform}}", "title": "Veuillez vérifier votre identité", "body": "{{platform}} doit vérifier votre identité. Cela prend quelques minutes ; munissez-vous de votre pièce d’identité. La décision finale est prise par une personne.", "button": "Vérifier mon identité" },
+  "REMINDER": { "subject": "Votre vérification {{platform}} n’est pas terminée", "title": "Votre vérification n’est pas terminée", "body": "Vous n’avez pas encore terminé la vérification de votre identité. Les étapes déjà effectuées sont enregistrées.", "button": "Continuer" },
+  "RESUBMISSION": { "subject": "Il manque un élément à votre vérification {{platform}}", "title": "Veuillez refaire une partie de la vérification", "body": "Une partie de votre envoi n’a pas pu être utilisée. Vous n’avez que cette partie à refaire ; le reste est enregistré.", "button": "Continuer" },
+  "APPROVED": { "subject": "Votre compte {{platform}} est vérifié", "title": "Votre identité est vérifiée", "body": "Votre identité a été vérifiée. Vous n’avez rien d’autre à faire.", "button": "Aller sur {{platform}}" },
+  "REJECTED": { "subject": "À propos de votre vérification {{platform}}", "title": "Nous n’avons pas pu vérifier votre identité", "body": "Un membre de notre équipe a examiné votre dossier et n’a pas pu vérifier votre identité. Si vous pensez qu’il s’agit d’une erreur, contactez l’assistance et demandez un nouvel examen par une autre personne.", "button": "Contacter l’assistance" },
+  "deadline": "Merci de terminer avant le {{date}}.",
+  "safety": "Vous devrez d’abord vous connecter à {{platform}}. Nous ne demandons jamais votre mot de passe, votre numéro de carte ni vos documents par e-mail."
+}

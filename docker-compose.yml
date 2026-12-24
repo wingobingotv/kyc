@@ -1,0 +1,137 @@
+# Every published port is bound to localhost, so nginx is the only way in. That matters for more
+# than access: the API trusts X-Real-IP, which only our nginx may set.
+name: kyc
+
+x-service: &service
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 20m, max-file: "5" } }
+
+x-storage: &storage
+  S3_ENDPOINT: http://objects:8333
+  S3_BUCKET: kyc-evidence
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?run infra/new-env.sh}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?run infra/new-env.sh}
+
+x-api-env: &api-env
+  <<: *storage
+  DATABASE_URL: postgresql://kyc_app:${KYC_APP_PASSWORD:?run infra/new-env.sh}@postgres:5432/kyc
+  KYC_MASTER_KEY: ${KYC_MASTER_KEY:?run infra/new-env.sh}
+  KYC_SIGNING_KEY_ID: ${KYC_SIGNING_KEY_ID:?run infra/new-env.sh}
+  KYC_SIGNING_PRIVATE_KEY: ${KYC_SIGNING_PRIVATE_KEY:?run infra/new-env.sh}
+  API_ORIGIN: ${API_ORIGIN:?run infra/new-env.sh}
+  WEB_ORIGIN: ${WEB_ORIGIN:?run infra/new-env.sh}
+  ADMIN_ORIGIN: ${ADMIN_ORIGIN:?run infra/new-env.sh}
+  SMTP_URL: ${SMTP_URL:-}
+  MAIL_FROM: ${MAIL_FROM:-WingoBingo KYC <no-reply@kyc.wingobingo.tv>}
+
+services:
+  postgres:
+    image: postgres:18.7-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kyc_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run infra/new-env.sh}
+      POSTGRES_DB: kyc
+    # From version 18 the image keeps its data in a folder below this path, not in …/data.
+    volumes: ["postgres:/var/lib/postgresql"]
+    networks: [data]
+    # Over TCP: while the first start is still creating the database, only the local socket answers.
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U kyc_owner -d kyc"], interval: 5s, timeout: 3s, retries: 20 }
+
+  # Private object storage. It only ever holds files the API has already encrypted.
+  objects:
+    image: chrislusf/seaweedfs:4.59
+    restart: unless-stopped
+    command: ["server", "-s3", "-ip=objects", "-ip.bind=0.0.0.0"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+    volumes: ["objects:/data"]
+    networks: [data]
+    healthcheck: { test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8333/healthz"], interval: 5s, timeout: 3s, retries: 30 }
+
+  # Runs once on every deploy: migrations, the service's database password, the bucket. The API and
+  # the worker start only after it has succeeded. It alone knows the owner's password.
+  setup:
+    <<: *service
+    image: kyc-api
+    build: { context: ., target: api }
+    restart: "no"
+    command: ["sh", "-c", "node ../../node_modules/prisma/build/index.js migrate deploy && node dist/setup.js"]
+    environment:
+      <<: *storage
+      MIGRATE_DATABASE_URL: postgresql://kyc_owner:${POSTGRES_PASSWORD}@postgres:5432/kyc
+      KYC_APP_PASSWORD: ${KYC_APP_PASSWORD}
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+      objects: { condition: service_healthy }
+
+  api:
+    <<: *service
+    image: kyc-api
+    build: { context: ., target: api }
+    environment: *api-env
+    read_only: true
+    tmpfs: [/tmp]
+    ports: ["127.0.0.1:54201:8080"]
+    networks: [data, public]
+    depends_on: { setup: { condition: service_completed_successfully } }
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 15s, timeout: 5s, retries: 3, start_period: 20s }
+
+  worker:
+    <<: *service
+    image: kyc-api
+    build: { context: ., target: api }
+    command: ["node", "--enable-source-maps", "dist/worker.js"]
+    environment: *api-env
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [data, public]
+    depends_on: { setup: { condition: service_completed_successfully } }
+    # The worker writes the time after every round, so one that hangs is seen as well as one that died.
+    healthcheck: { test: ["CMD", "node", "-e", "process.exit(Date.now()-Number(require('fs').readFileSync('/tmp/worker-alive','utf8'))<120000?0:1)"], interval: 30s, timeout: 5s, retries: 3, start_period: 30s }
+
+  web:
+    <<: *service
+    image: kyc-web
+    build: { context: ., target: web }
+    environment: { API_ORIGIN: "${API_ORIGIN}" }
+    ports: ["127.0.0.1:54200:3000"]
+    networks: [public]
+    healthcheck: &site-health { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 30s, timeout: 5s, retries: 3, start_period: 20s }
+
+  admin:
+    <<: *service
+    image: kyc-admin
+    build: { context: ., target: admin }
+    environment: { API_ORIGIN: "${API_ORIGIN}" }
+    ports: ["127.0.0.1:54202:3000"]
+    networks: [public]
+    healthcheck: *site-health
+
+  # A pretend platform for trying the whole flow. Started only with `--profile simulator`.
+  simulator:
+    <<: *service
+    image: kyc-simulator
+    build: { context: ., target: simulator }
+    profiles: [simulator]
+    environment:
+      SIMULATOR_ORIGIN: ${SIMULATOR_ORIGIN:-}
+      KYC_API_ORIGIN: ${API_ORIGIN}
+      PLATFORM_KEY_ID: simulator-1
+      PLATFORM_PRIVATE_KEY: ${SIMULATOR_PRIVATE_KEY:-}
+    ports: ["127.0.0.1:54203:8090"]
+    networks: [public]
+
+networks:
+  # No way out to the internet, and no way in for the two sites.
+  data: { internal: true }
+  public: {}
+
+volumes:
+  postgres: { name: kyc-postgres }
+  objects: { name: kyc-objects }

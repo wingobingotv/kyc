@@ -1,0 +1,151 @@
+import { ApiError, asPlatform, cipherFor, forTenant, notFound, publicId, readId, type App, type Tx } from "../core/app.js";
+import { hashPassword, newToken, open, seal, sha256, uuid, verifyPassword, verifyTotp } from "../core/crypto.js";
+import type { Admin, AdminRole, CaseStatus, Tenant } from "../gen/client.js";
+import { caseView, loadCase } from "./cases.js";
+import { evidenceView } from "./evidence.js";
+import { audit, type Actor } from "./records.js";
+
+const SESSION_MS = 8 * 60 * 60_000;
+const LOCK_AFTER = 5;
+const LOCK_MS = 15 * 60_000;
+
+/** Who may do what. COMPLIANCE can read everything and decide nothing. */
+export const MAY: Record<"decide" | "read" | "openEvidence" | "operate" | "audit", AdminRole[]> = {
+  read: ["REVIEWER", "SENIOR_REVIEWER", "COMPLIANCE", "TENANT_ADMIN"],
+  openEvidence: ["REVIEWER", "SENIOR_REVIEWER", "COMPLIANCE"],
+  decide: ["REVIEWER", "SENIOR_REVIEWER"],
+  operate: ["SENIOR_REVIEWER", "TENANT_ADMIN"],
+  audit: ["SENIOR_REVIEWER", "COMPLIANCE"],
+};
+
+/** Compared with when the address is unknown, so that both cases take the same time. */
+let decoy: Promise<string> | undefined;
+
+/** Password and authenticator code together. The answer never says which of the two was wrong. */
+export async function signIn(app: App, input: { email: string; password: string; code: string }): Promise<{ token: string; maxAgeMs: number }> {
+  const wrong = new ApiError(401, "SIGN_IN_FAILED", "The details are not correct, or the account is locked for a while.");
+  const found = await asPlatform(app, (tx) => tx.admin.findUnique({ where: { email: input.email.toLowerCase() }, include: { tenant: true } }));
+  const passwordOk = await verifyPassword(input.password, found?.passwordHash ?? (await (decoy ??= hashPassword("decoy"))));
+  if (!found) throw wrong;
+
+  const token = await forTenant(app, found.tenantId, async (tx) => {
+    await tx.$queryRaw`select id from admins where id = ${found.id}::uuid for update`;
+    const admin = await tx.admin.findUniqueOrThrow({ where: { id: found.id } });
+    if (admin.disabledAt || (admin.lockedUntil && admin.lockedUntil > app.now())) return null;
+    const step = passwordOk ? verifyTotp(open(app.config.masterKey, admin.totpEnc, `admin:${admin.id}:totp`), input.code, admin.totpStep, app.now()) : null;
+    const actor: Actor = { type: "admin", id: admin.id };
+    if (step === null) {
+      const failures = admin.failures + 1;
+      const locked = failures >= LOCK_AFTER;
+      await tx.admin.update({ where: { id: admin.id }, data: locked ? { failures: 0, lockedUntil: new Date(app.now().getTime() + LOCK_MS) } : { failures } });
+      await audit(app, tx, { tenantId: admin.tenantId, actor, action: locked ? "admin.locked" : "admin.sign_in_failed", targetType: "admin", targetId: admin.id });
+      return null;
+    }
+    const session = newToken();
+    await tx.admin.update({ where: { id: admin.id }, data: { failures: 0, lockedUntil: null, totpStep: step } });
+    await tx.adminSession.create({ data: { id: uuid(), tenantId: admin.tenantId, adminId: admin.id, tokenHash: new Uint8Array(session.hash), expiresAt: new Date(app.now().getTime() + SESSION_MS), createdAt: app.now() } });
+    await audit(app, tx, { tenantId: admin.tenantId, actor, action: "admin.sign_in", targetType: "admin", targetId: admin.id });
+    return session.token;
+  });
+  // Thrown out here, after the transaction, so the failure count is really saved.
+  if (!token) throw wrong;
+  return { token, maxAgeMs: SESSION_MS };
+}
+
+export async function findAdmin(app: App, token: string): Promise<{ admin: Admin; tenant: Tenant } | null> {
+  const row = await asPlatform(app, (tx) => tx.adminSession.findUnique({ where: { tokenHash: new Uint8Array(sha256(token)) }, include: { admin: { include: { tenant: true } } } }));
+  if (!row || row.revokedAt || row.expiresAt <= app.now() || row.admin.disabledAt) return null;
+  return { admin: row.admin, tenant: row.admin.tenant };
+}
+
+export async function signOut(app: App, token: string): Promise<void> {
+  await asPlatform(app, (tx) => tx.adminSession.updateMany({ where: { tokenHash: new Uint8Array(sha256(token)), revokedAt: null }, data: { revokedAt: app.now() } }));
+}
+
+export async function createAdmin(app: App, tenant: Tenant, input: { email: string; name: string; role: AdminRole; password: string }, totpSecret: Buffer): Promise<string> {
+  const id = uuid();
+  const passwordHash = await hashPassword(input.password);
+  await forTenant(app, tenant.id, async (tx) => {
+    await tx.admin.create({
+      data: { id, tenantId: tenant.id, email: input.email.toLowerCase(), name: input.name, role: input.role, passwordHash, totpEnc: new Uint8Array(seal(app.config.masterKey, totpSecret, `admin:${id}:totp`)), createdAt: app.now() },
+    });
+    await audit(app, tx, { tenantId: tenant.id, actor: { type: "platform", id: "cli" }, action: "admin.create", targetType: "admin", targetId: id, data: { role: input.role } });
+  });
+  return id;
+}
+
+/** Everything a reviewer needs on one screen, except the pictures, which are opened one by one with a reason. */
+export async function reviewView(app: App, tx: Tx, tenant: Tenant, id: string, actor: Actor): Promise<object> {
+  const c = await loadCase(tx, id);
+  const cipher = cipherFor(app, tenant);
+  const [evidence, doc, results, notes, consents, timeline, support, names] = [
+    await tx.evidence.findMany({ where: { caseId: id }, orderBy: { createdAt: "asc" } }),
+    await tx.identityDocument.findFirst({ where: { caseId: id, supersededAt: null }, include: { fields: { orderBy: { createdAt: "asc" } } } }),
+    await tx.engineResult.findMany({ where: { caseId: id }, orderBy: { createdAt: "asc" } }),
+    await tx.adminNote.findMany({ where: { caseId: id }, orderBy: { createdAt: "asc" }, include: { admin: { select: { name: true } } } }),
+    await tx.consent.findMany({ where: { caseId: id }, orderBy: { createdAt: "asc" } }),
+    await tx.timelineEvent.findMany({ where: { caseId: id }, orderBy: { createdAt: "asc" } }),
+    await tx.supportRequest.findMany({ where: { caseId: id }, orderBy: { createdAt: "asc" } }),
+    c.decidedById ? await tx.admin.findUnique({ where: { id: c.decidedById }, select: { name: true } }) : null,
+  ];
+  await audit(app, tx, { tenantId: tenant.id, actor, action: "case.view", targetType: "case", targetId: publicId("case", id), caseId: id });
+  return {
+    ...caseView(c),
+    steps: c.steps.map((s) => ({ id: publicId("step", s.id), type: s.type, status: s.status, attempts: s.attempts, code: s.code })),
+    submitted_at: c.submittedAt?.toISOString() ?? null,
+    decision: c.decidedAt ? { at: c.decidedAt.toISOString(), by: names?.name ?? null, reason_code: c.decisionReason } : null,
+    document: doc && {
+      country: doc.country, type: doc.type,
+      fields: doc.fields.map((f) => ({ name: f.name, original: cipher.readText(f.originalEnc, `field:${f.id}:original`), normalized: cipher.readText(f.normalizedEnc, `field:${f.id}:normalized`), source: f.source, check: f.checkCode })),
+    },
+    evidence: evidence.map(evidenceView),
+    results: results.map((r) => ({ step: r.stepType, verdict: r.verdict, score: r.score, engine: r.engine, engine_version: r.engineVersion, codes: r.codes, at: r.createdAt.toISOString() })),
+    consents: consents.map((x) => ({ kind: x.kind, accepted: x.accepted, version: x.textVersion, language: x.language, at: x.createdAt.toISOString() })),
+    support_requests: support.map((s) => ({ id: publicId("sup", s.id), kind: s.kind, at: s.createdAt.toISOString(), handled_at: s.handledAt?.toISOString() ?? null })),
+    notes: notes.map((n) => ({ by: n.admin.name, text: cipher.readText(n.bodyEnc, `note:${n.id}`), at: n.createdAt.toISOString() })),
+    timeline: timeline.map((t) => ({ type: t.type, actor: t.actorType, data: t.data, at: t.createdAt.toISOString() })),
+  };
+}
+
+export async function addNote(app: App, tx: Tx, tenant: Tenant, caseId: string, adminId: string, text: string): Promise<void> {
+  if (!(await tx.case.findUnique({ where: { id: caseId }, select: { id: true } }))) throw notFound();
+  const id = uuid();
+  await tx.adminNote.create({ data: { id, tenantId: tenant.id, caseId, adminId, bodyEnc: cipherFor(app, tenant).text(text, `note:${id}`), createdAt: app.now() } });
+  await audit(app, tx, { tenantId: tenant.id, actor: { type: "admin", id: adminId }, action: "case.note", targetType: "case", targetId: publicId("case", caseId), caseId });
+}
+
+export interface QueueQuery { status?: CaseStatus; help?: boolean; limit: number; cursor?: string }
+
+/** The reviewers' list, longest waiting first. */
+export async function queue(tx: Tx, query: QueueQuery): Promise<object> {
+  const after = query.cursor ? readId("case", query.cursor) : null;
+  const rows = await tx.case.findMany({
+    where: { ...(query.status ? { status: query.status } : {}), ...(query.help ? { support: { some: { handledAt: null } } } : {}), ...(after ? { id: { gt: after } } : {}) },
+    include: { externalUser: { select: { externalId: true } }, _count: { select: { support: { where: { handledAt: null } } } } },
+    orderBy: { id: "asc" }, take: query.limit + 1,
+  });
+  const items = rows.slice(0, query.limit);
+  return {
+    items: items.map((c) => ({
+      case_id: publicId("case", c.id), external_user_id: c.externalUser.externalId, status: c.status, reason_code: c.reasonCode, help_requests: c._count.support,
+      created_at: c.createdAt.toISOString(), submitted_at: c.submittedAt?.toISOString() ?? null, due_at: c.dueAt?.toISOString() ?? null,
+    })),
+    next_cursor: rows.length > query.limit ? publicId("case", items.at(-1)!.id) : null,
+  };
+}
+
+/** Marks a call for help as answered. */
+export async function handleSupport(app: App, tx: Tx, tenant: Tenant, id: string, actor: Actor): Promise<void> {
+  const row = await tx.supportRequest.findUnique({ where: { id } });
+  if (!row) throw notFound();
+  if (row.handledAt) return;
+  await tx.supportRequest.update({ where: { id }, data: { handledAt: app.now() } });
+  await audit(app, tx, { tenantId: tenant.id, actor, action: "support.handled", targetType: "support_request", targetId: publicId("sup", id), caseId: row.caseId });
+}
+
+/** Sends one event again, with the same id, so the receiver can tell it is not a new one. */
+export async function redeliver(app: App, tx: Tx, tenant: Tenant, id: string, actor: Actor): Promise<void> {
+  const changed = await tx.webhookDelivery.updateMany({ where: { id, status: { in: ["DEAD", "SENT"] } }, data: { status: "QUEUED", attempts: 0, nextAttemptAt: app.now() } });
+  if (changed.count !== 1) throw notFound();
+  await audit(app, tx, { tenantId: tenant.id, actor, action: "webhook.redeliver", targetType: "webhook_delivery", targetId: publicId("dlv", id) });
+}

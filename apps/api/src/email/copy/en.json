@@ -1,0 +1,9 @@
+{
+  "INVITATION": { "subject": "Please verify your {{platform}} account", "title": "Please verify your identity", "body": "{{platform}} needs to verify your identity. It takes a few minutes and you will need your identity document. A person makes the final decision.", "button": "Verify my identity" },
+  "REMINDER": { "subject": "Your {{platform}} verification is still open", "title": "Your verification is still open", "body": "You have not finished verifying your identity yet. The steps you already completed are saved.", "button": "Continue" },
+  "RESUBMISSION": { "subject": "We need one more thing for your {{platform}} verification", "title": "Please repeat part of your verification", "body": "Part of what you sent could not be used. You only need to repeat that part. Everything else is saved.", "button": "Continue" },
+  "APPROVED": { "subject": "Your {{platform}} account is verified", "title": "You are verified", "body": "Your identity has been verified. You do not need to do anything else.", "button": "Go to {{platform}}" },
+  "REJECTED": { "subject": "About your {{platform}} verification", "title": "We could not verify your identity", "body": "A member of our team reviewed your case and could not verify your identity. If you think this is a mistake, contact support and ask for another person to review it.", "button": "Contact support" },
+  "deadline": "Please finish by {{date}}.",
+  "safety": "You will be asked to sign in to {{platform}} first. We never ask for your password, card number or documents by email."
+}

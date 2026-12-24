@@ -2,6 +2,8 @@
 
 24 December 2026 · DEV-417 · **Approved to proceed to Phase 1.**
 
+These documents are kept as they were approved. What was built, and where it differs: [Phase 1](../phase-1.md). The API as it is now: [openapi.yaml](../openapi.yaml).
+
 ## Owner decisions, 24 December 2026
 
 | # | Question | Decision |
