@@ -4,8 +4,9 @@ import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import { useAction, useApi } from "@kyc/ui/api";
 import { Button, DataTable, Field, Notice, Title } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
-import type { AuditEntry, CaseSummary, Page, Review, SupportRequest, TimelineEntry } from "@/types";
+import type { AuditEntry, CaseSummary, DocumentField, Page, Review, SupportRequest, TimelineEntry } from "@/types";
 import { Actions } from "./Actions";
+import { Declarations, Results } from "./Checks";
 import { Files } from "./Files";
 import { Code, Failure, Status, useLoad } from "./load";
 import { Recordings } from "./Recordings";
@@ -17,6 +18,9 @@ const Panel = ({ title, children }: { title: string; children: ReactNode }): Rea
     {children}
   </section>
 );
+
+/** What the user confirmed beside what was read from the document. */
+const byName = (fields: DocumentField[]): DocumentField[] => [...fields].sort((a, b) => a.name.localeCompare(b.name) || Number(b.source === "USER") - Number(a.source === "USER"));
 
 export function CaseReview({ id }: { id: string }): ReactNode {
   const { t, code, date, number } = useI18n();
@@ -55,9 +59,10 @@ export function CaseReview({ id }: { id: string }): ReactNode {
               <>
                 <p>{t("details.document")}: <strong>{code("document", review.document.type)}</strong> (<Code>{review.document.country}</Code>)</p>
                 <DataTable
-                  caption={t("details")} rows={review.document.fields} rowKey={(f) => f.name} empty={t("details.empty")}
+                  caption={t("details")} rows={byName(review.document.fields)} rowKey={(f) => `${f.name}-${f.source}`} empty={t("details.empty")}
                   columns={[
                     { key: "name", header: t("field"), cell: (f) => code("field", f.name) },
+                    { key: "source", header: t("field.source"), nowrap: true, cell: (f) => <>{code("source", f.source)}{f.confidence === null ? null : <span className="text-soft"> ({t("percent", { n: number(Math.round(f.confidence * 100)) })})</span>}</> },
                     { key: "original", header: t("field.original"), cell: (f) => <bdi className="font-semibold">{f.original}</bdi> },
                     { key: "normalized", header: t("field.normalized"), cell: (f) => <bdi>{f.normalized}</bdi> },
                     { key: "check", header: t("note"), cell: (f) => (f.check ? <span className="text-warn">{code("code", f.check)}</span> : "–") },
@@ -69,6 +74,9 @@ export function CaseReview({ id }: { id: string }): ReactNode {
           <Panel title={t("files")}><Files items={review.evidence} /></Panel>
         </div>
       ) : null}
+
+      {review?.declarations.length ? <Panel title={t("spoken")}><Declarations items={review.declarations} /></Panel> : null}
+      {review ? <Panel title={t("checks")}><Results items={review.results} /></Panel> : null}
 
       <Actions c={c} onDone={reload} />
 

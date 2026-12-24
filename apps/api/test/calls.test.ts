@@ -120,11 +120,11 @@ describe("what the officer can do", () => {
       expect((await officer.tool("get_current_step", { status: "PASSED" })).status).toBe(400);
       expect(await before()).toEqual(snapshot);
       w.advance(61_000);
-      const next = { DEVICE_CHECK: "DOCUMENT_SELECTION", DOCUMENT_SELECTION: "DOCUMENT_FRONT", DOCUMENT_FRONT: "DOCUMENT_BACK", DOCUMENT_BACK: "DOCUMENT_ANALYSIS", DOCUMENT_ANALYSIS: "PASSIVE_LIVENESS" }[step.type];
+      const next = { DEVICE_CHECK: "DOCUMENT_SELECTION", DOCUMENT_SELECTION: "DOCUMENT_FRONT", DOCUMENT_FRONT: "DOCUMENT_BACK", DOCUMENT_BACK: "DOCUMENT_ANALYSIS", DOCUMENT_ANALYSIS: "ACTIVE_LIVENESS", ACTIVE_LIVENESS: "PASSIVE_LIVENESS", PASSIVE_LIVENESS: "VIDEO_DECLARATION" }[step.type];
       await person.complete(next ? { until: next } : {});
     }
-    expect(seen).toEqual(["DEVICE_CHECK", "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "PASSIVE_LIVENESS"]);
-    // Asked for on six steps, and one request of each kind is waiting.
+    expect(seen).toEqual(["DEVICE_CHECK", "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "VIDEO_DECLARATION"]);
+    // Asked for on eight steps, and one request of each kind is waiting.
     expect((await caseRow("inject")).support.map((s) => s.kind).sort()).toEqual([...SUPPORT_KINDS].sort());
   });
   it("is allowed no change of status in the state machine", () => {
@@ -139,10 +139,24 @@ describe("what the officer can do", () => {
     const step = await person.step();
     await person.upload(`/v1/me/steps/${step.id}/image`, await photo(1200, 800, { blur: true }));
     const { body } = await officer.call("GET", "/v1/officer/call");
-    expect(body).toMatchObject({ language: "fa-IR", platform: "Platform alpha", open: true, steps_left: 4, step: { type: "DOCUMENT_FRONT", problem: PROBLEM_GUIDE.BLURRED, attempts_left: 4 } });
+    expect(body).toMatchObject({ language: "fa-IR", platform: "Platform alpha", open: true, steps_left: 6, step: { type: "DOCUMENT_FRONT", problem: PROBLEM_GUIDE.BLURRED, attempts_left: 4 } });
     await person.complete({ until: "PASSIVE_LIVENESS" });
     const all = JSON.stringify([(await officer.call("GET", "/v1/officer/call")).body, (await officer.tool("get_current_step")).body, ...(await Promise.all(TOPICS.map((topic) => officer.tool("explain", { topic })))).map((r) => r.body)]);
     expect(all).not.toMatch(/نمونه|0123456789|۰۱۲۳|1991|1370|quietly|case_|step_|NEEDS_REVIEW|NOT_CONFIGURED/);
+  });
+  it("gets the declaration to read out, without the name, and keeps it from the language model", async () => {
+    const person = await begin("declares");
+    await person.complete({ until: "VIDEO_DECLARATION" });
+    await start(person);
+    const officer = newest();
+    expect((await officer.call("GET", "/v1/officer/call")).body).toMatchObject({ speech_first: null, declaration: null, step: { type: "VIDEO_DECLARATION" } });
+    const begun = (await person.post(`/v1/me/steps/${(await person.step()).id}/declaration`, { consent: true, language: "fa-IR" })).body;
+    const code = [.../\d{6}/.exec(begun.text)![0]].join(" ");
+    const { declaration } = (await officer.call("GET", "/v1/officer/call")).body;
+    expect(declaration.id).toBe(begun.id);
+    expect(declaration.text).toContain(code);
+    expect(declaration.text).not.toContain("نمونه");
+    expect(JSON.stringify((await officer.tool("get_current_step")).body)).not.toContain(code);
   });
   it("has help for every problem the screen can show", () => {
     const shown = Object.keys(JSON.parse(readFileSync(new URL("../../web/src/locales/en.json", import.meta.url), "utf8")) as object).filter((k) => k.startsWith("problem.") && k !== "problem.other").map((k) => k.slice(8));

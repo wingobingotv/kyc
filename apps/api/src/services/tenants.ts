@@ -25,6 +25,8 @@ export function createTenant(app: App, input: NewTenant): Promise<Tenant> {
     });
     await tx.callSettings.create({ data: { tenantId: id } });
     await tx.recordingSettings.create({ data: { tenantId: id } });
+    await tx.declarationSettings.create({ data: { tenantId: id } });
+    await tx.speechSettings.create({ data: { tenantId: id } });
     const workflowId = uuid();
     await tx.workflow.create({ data: { id: workflowId, tenantId: id, key: "standard_identity_verification" } });
     await tx.workflowVersion.create({ data: { id: uuid(), tenantId: id, workflowId, version: 1, definition: STANDARD_WORKFLOW as unknown as Prisma.InputJsonObject } });

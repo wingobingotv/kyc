@@ -1,10 +1,11 @@
 import { ApiError, cipherFor, notFound, publicId, type App, type Prisma, type Tx } from "../core/app.js";
 import { uuid } from "../core/crypto.js";
 import {
-  canTransition, EVENT_FOR_STATUS, OPEN_STATUSES, readyToApprove, REPEATABLE_STEPS, stepsToReopen, USER_STATUSES,
+  canTransition, EVENT_FOR_STATUS, HANDED_OVER, OPEN_STATUSES, readyToApprove, REPEATABLE_STEPS, stepsToReopen, USER_STATUSES,
   type CaseStatus, type StepType, type WorkflowDefinition,
 } from "../domain/workflow.js";
 import type { CallSettings, Case, ExternalUser, Step, Tenant, WorkflowVersion } from "../gen/client.js";
+import { PERSON_KINDS } from "./evidence.js";
 import { queueNotification } from "./notifications.js";
 import { audit, timeline, type Actor } from "./records.js";
 
@@ -78,6 +79,8 @@ export interface CreateCaseInput {
   language: string;
   call_mode: string;
   record_calls: boolean;
+  /** Left out: as the workflow says, and otherwise the platform's settings. */
+  video_declaration?: boolean;
   required_steps?: string[];
   due_at?: Date;
   contact?: { email?: string };
@@ -98,6 +101,10 @@ export async function createCase(app: App, tx: Tx, tenant: Tenant, input: Create
   const missing = (input.required_steps ?? []).filter((type) => !available.includes(type));
   // Refused, not ignored: a caller must never believe that a check runs when it does not.
   if (missing.length) throw new ApiError(422, "WORKFLOW_UNSUPPORTED", "The workflow does not have these steps.", missing.map((step) => ({ step })));
+
+  const declares = available.includes("VIDEO_DECLARATION");
+  if (input.video_declaration && !declares) throw new ApiError(422, "WORKFLOW_UNSUPPORTED", "The workflow has no video declaration.", [{ step: "VIDEO_DECLARATION" }]);
+  const declaration = input.video_declaration ?? workflow.declaration ?? (await tx.declarationSettings.findUniqueOrThrow({ where: { tenantId: tenant.id } })).required;
 
   const user = await tx.externalUser.upsert({
     where: { tenantId_externalId: { tenantId: tenant.id, externalId: input.external_user_id } },
@@ -120,12 +127,12 @@ export async function createCase(app: App, tx: Tx, tenant: Tenant, input: Create
       mandatory: policy.mandatory_verification ?? true, redirectAfterLogin: policy.redirect_after_login ?? true,
       restrictionLevel: policy.restriction_level ?? "NONE", sendEmail: input.notification_policy?.send_email ?? true,
       createdAt: app.now(), updatedAt: app.now(),
-      steps: { create: definition.steps.map((s, position) => ({ id: uuid(), type: s.type, position, maxAttempts: s.maxAttempts })) },
+      steps: { create: definition.steps.map((s, position) => ({ id: uuid(), type: s.type, position, maxAttempts: s.maxAttempts, ...(s.type === "VIDEO_DECLARATION" && !declaration ? { status: "NOT_APPLICABLE" as const } : {}) })) },
     },
   });
   const created = await loadCase(tx, id);
   await timeline(app, tx, tenant.id, id, EVENT_FOR_STATUS.REQUIRED, actor, { reason_code: input.reason_code });
-  await audit(app, tx, { tenantId: tenant.id, actor, action: "case.create", targetType: "case", targetId: publicId("case", id), caseId: id, data: { reason_code: input.reason_code, workflow: workflow.key, workflow_version: version.version } });
+  await audit(app, tx, { tenantId: tenant.id, actor, action: "case.create", targetType: "case", targetId: publicId("case", id), caseId: id, data: { reason_code: input.reason_code, workflow: workflow.key, workflow_version: version.version, ...(declares ? { video_declaration: declaration } : {}) } });
   await publish(app, tx, tenant, created, EVENT_FOR_STATUS.REQUIRED);
   if (created.sendEmail) await queueNotification(app, tx, created, "INVITATION", "first");
   return { created: true, case: created };
@@ -150,12 +157,12 @@ export async function decide(app: App, tx: Tx, tenant: Tenant, id: string, decis
 /** An unfinished case has no decision to justify, so its files go soon. */
 const ABANDONED_DAYS = 30;
 
-/** Retention starts when the case ends. Selfies are kept for less time than documents. */
+/** Retention starts when the case ends. What shows the person is kept for less time than documents. */
 export async function scheduleDeletion(app: App, tx: Tx, tenant: Tenant, c: FullCase): Promise<void> {
   const decided = c.status === "APPROVED" || c.status === "REJECTED";
   const after = (days: number): Date => new Date(app.now().getTime() + days * 86_400_000);
-  await tx.evidence.updateMany({ where: { caseId: c.id, kind: "SELFIE", deletedAt: null }, data: { deleteAfter: after(decided ? tenant.selfieRetentionDays : ABANDONED_DAYS) } });
-  await tx.evidence.updateMany({ where: { caseId: c.id, kind: { not: "SELFIE" }, deletedAt: null }, data: { deleteAfter: after(decided ? tenant.evidenceRetentionDays : ABANDONED_DAYS) } });
+  await tx.evidence.updateMany({ where: { caseId: c.id, kind: { in: PERSON_KINDS }, deletedAt: null }, data: { deleteAfter: after(decided ? tenant.selfieRetentionDays : ABANDONED_DAYS) } });
+  await tx.evidence.updateMany({ where: { caseId: c.id, kind: { notIn: PERSON_KINDS }, deletedAt: null }, data: { deleteAfter: after(decided ? tenant.evidenceRetentionDays : ABANDONED_DAYS) } });
   // Each recording keeps the time that its user was told.
   for (const r of await tx.recording.findMany({ where: { caseId: c.id, deletedAt: null } })) {
     await tx.recording.update({ where: { id: r.id }, data: { deleteAfter: after(decided ? r.retentionDays : Math.min(r.retentionDays, ABANDONED_DAYS)) } });
@@ -171,17 +178,18 @@ export async function requestResubmission(
   const reasons = new Map(input.steps.map((s) => [s.type, s.reason_code]));
   const wrong = input.steps.filter((s) => {
     const step = c.steps.find((x) => x.type === s.type);
-    return !(REPEATABLE_STEPS as string[]).includes(s.type) || step?.status === "NOT_APPLICABLE" || step?.code === "BIOMETRIC_DECLINED";
+    // A reviewer can also ask for a declaration that this case did not need so far.
+    return !step || !(REPEATABLE_STEPS as string[]).includes(s.type) || (step.status === "NOT_APPLICABLE" && s.type !== "VIDEO_DECLARATION") || HANDED_OVER.includes(step.code ?? "");
   });
   if (wrong.length) throw new ApiError(400, "VALIDATION_FAILED", "These steps cannot be repeated.", wrong.map((s) => ({ step: s.type })));
 
   const reopen = stepsToReopen(input.steps.map((s) => s.type as StepType));
   for (const step of c.steps) {
     if (!reopen.includes(step.type as StepType)) continue;
-    // Someone who declined the face check is not asked for it again by a side door.
-    if (step.code === "BIOMETRIC_DECLINED") continue;
+    // Someone who chose a person for this step is not asked for it again by a side door.
+    if (HANDED_OVER.includes(step.code ?? "")) continue;
     // The document's type decides whether it has a back, so that step stays out unless the type is chosen again.
-    if (step.status === "NOT_APPLICABLE" && !reasons.has("DOCUMENT_SELECTION")) continue;
+    if (step.status === "NOT_APPLICABLE" && !reasons.has(step.type) && !(step.type === "DOCUMENT_BACK" && reasons.has("DOCUMENT_SELECTION"))) continue;
     await tx.step.update({ where: { id: step.id }, data: { status: "PENDING", attempts: 0, code: reasons.get(step.type) ?? null } });
     // The old file is kept as history, and no longer counts.
     await tx.evidence.updateMany({ where: { stepId: step.id, supersededAt: null }, data: { supersededAt: app.now() } });
@@ -210,6 +218,8 @@ export async function extendCase(app: App, tx: Tx, tenant: Tenant, id: string, i
     if (other) throw new ApiError(409, "CASE_ALREADY_OPEN", "The user already has another open case.");
     await tx.evidence.updateMany({ where: { caseId: c.id, deletedAt: null }, data: { deleteAfter: null } });
     await tx.recording.updateMany({ where: { caseId: c.id, deletedAt: null }, data: { deleteAfter: null } });
+    // A video that was being checked when the time ran out is asked for again.
+    await tx.step.updateMany({ where: { caseId: c.id, status: "CHECKING" }, data: { status: "PENDING" } });
     const next = await transition(app, tx, tenant, c, "INVITED", actor, { dueAt: input.due_at });
     if (next.sendEmail) await queueNotification(app, tx, next, "INVITATION", String(next.version));
     return next;

@@ -2,7 +2,7 @@ export interface Me {
   name: string;
   role: string;
   platform: string;
-  may: Record<"decide" | "read" | "openEvidence" | "operate" | "audit", boolean>;
+  may: Record<"decide" | "read" | "openEvidence" | "operate" | "audit" | "settings", boolean>;
 }
 
 export interface QueueItem {
@@ -29,8 +29,39 @@ export interface CaseSummary {
   steps: Step[];
 }
 
-export interface EvidenceItem { id: string; kind: string; sha256: string; version: number; superseded: boolean; deleted: boolean; created_at: string }
-export interface DocumentField { name: string; original: string; normalized: string; source: string; check: string | null }
+export interface EvidenceItem { id: string; kind: string; content_type: string; sha256: string; version: number; superseded: boolean; deleted: boolean; created_at: string }
+export interface DocumentField { name: string; original: string; normalized: string; source: string; calendar: string | null; confidence: number | null; evidence_id: string | null; check: string | null }
+export interface CheckResult {
+  step: string;
+  /** What was looked at, or the two things that were compared. */
+  subject: string | null;
+  evidence_ids: string[];
+  verdict: string;
+  score: number | null;
+  engine: string;
+  engine_version: string | null;
+  model_version: string | null;
+  threshold_version: string | null;
+  quality: Record<string, number> | null;
+  codes: string[];
+  at: string;
+}
+/** Null in the last three: nobody could listen. */
+export interface SpokenDeclaration {
+  id: string;
+  language: string;
+  evidence_id: string | null;
+  received_at: string;
+  checked_at: string | null;
+  seconds: number | null;
+  text: string | null;
+  heard: string | null;
+  heard_by: string | null;
+  confidence: number | null;
+  code_heard: boolean | null;
+  name_heard: boolean | null;
+  sentence_heard: boolean | null;
+}
 export interface SupportRequest { id: string; kind: string; at: string; handled_at: string | null }
 export interface TimelineEntry { type: string; actor: string; data: { step?: string; status?: string; code?: string | null; reason_code?: string; steps?: string[]; error?: string }; at: string }
 /** What only roles that may see personal data receive. */
@@ -39,7 +70,8 @@ export interface Review extends CaseSummary {
   decision: { at: string; by: string | null; reason_code: string } | null;
   document: { country: string; type: string; fields: DocumentField[] } | null;
   evidence: EvidenceItem[];
-  results: { step: string; verdict: string; score: number | null; engine: string; engine_version: string; codes: string[]; at: string }[];
+  results: CheckResult[];
+  declarations: SpokenDeclaration[];
   consents: { kind: string; accepted: boolean; version: string; language: string; at: string }[];
   support_requests: SupportRequest[];
   notes: { by: string; text: string; at: string }[];

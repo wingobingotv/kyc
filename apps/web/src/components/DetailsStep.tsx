@@ -14,8 +14,12 @@ interface Parts {
   month: string;
   year: string;
 }
-const EMPTY: Parts = { day: "", month: "", year: "" };
 const filled = (d: Parts): boolean => Boolean(d.day && d.month && d.year);
+/** As the document prints it: year first, with "/" or "-". */
+const split = (date: string | undefined): Parts => {
+  const [year = "", month = "", day = ""] = (date ?? "").split(/[/-]/);
+  return { year, month: String(Number(month) || ""), day: String(Number(day) || "") };
+};
 const joined = (d: Parts): string => `${d.year}/${d.month}/${d.day}`;
 
 /** From the browser. The 15th of twelve Gregorian months in a row, starting in April, falls once in every Persian month. */
@@ -30,11 +34,12 @@ export function DetailsStep({ view, step, next }: StepProps): ReactNode {
   const { t } = useI18n();
   const { busy, error, failure, send } = useStep(next);
   const iranianCard = view.document?.country === "IR" && view.document.type === "NATIONAL_ID";
-  const [name, setName] = useState("");
-  const [number, setNumber] = useState("");
-  const [calendar, setCalendar] = useState<Calendar>(iranianCard ? "persian" : "gregorian");
-  const [birth, setBirth] = useState(EMPTY);
-  const [expiry, setExpiry] = useState(EMPTY);
+  const read = view.reading;
+  const [name, setName] = useState(read?.full_name ?? "");
+  const [number, setNumber] = useState(read?.document_number ?? "");
+  const [calendar, setCalendar] = useState<Calendar>(read?.calendar ?? (iranianCard ? "persian" : "gregorian"));
+  const [birth, setBirth] = useState(() => split(read?.date_of_birth));
+  const [expiry, setExpiry] = useState(() => split(read?.expiry_date));
 
   const badDate = failure?.code === "DATE_INVALID";
   const wrong = (field: string): string | undefined => (badDate && failure.details.some((d) => d.field === field) ? t("error.DATE_INVALID") : undefined);
@@ -46,8 +51,8 @@ export function DetailsStep({ view, step, next }: StepProps): ReactNode {
 
   return (
     <form className="flex flex-1 flex-col gap-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
-      <Title>{t("details.title")}</Title>
-      <p className="text-soft">{t("details.text")}</p>
+      <Title>{t(read ? "details.check" : "details.title")}</Title>
+      <p className="text-soft">{t(read ? "details.read" : "details.text")}</p>
       <Problem reason={step.problem} />
       <Field label={t("details.name")}>
         {(p) => <Input {...p} required maxLength={200} autoComplete="name" dir="auto" value={name} onChange={(e) => setName(e.target.value)} />}

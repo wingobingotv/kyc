@@ -49,6 +49,7 @@ export function WelcomeStep({ view, step, next }: StepProps): ReactNode {
       <Title key="privacy">{t("privacy.title")}</Title>
       <ul className="grid list-disc gap-2 ps-5 text-soft">
         <li>{t("privacy.what")}</li>
+        {view.steps.some((s) => s.type === "VIDEO_DECLARATION") ? <li>{t("privacy.declaration")}</li> : null}
         <li>{t("privacy.why")}</li>
         <li>{t("privacy.who")}</li>
         <li>{t("privacy.keep", { face: number(view.retention_days.face), documents: number(view.retention_days.documents) })}</li>

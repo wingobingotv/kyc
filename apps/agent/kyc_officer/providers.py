@@ -53,21 +53,26 @@ def settings(env: Mapping[str, str] = os.environ) -> Settings:
     return Settings(env["KYC_API_ORIGIN"], speech, chosen("OFFICER_LLM", ("google", "openai")), chosen("OFFICER_FACE", ("liveavatar",))[0] if env.get("OFFICER_FACE") else None, env)
 
 
-def ears(s: Settings, language: str) -> stt.STT[Any]:
+def _order(s: Settings, first: str | None) -> list[str]:
+    """The platform's choice comes first, but only among the services that this server is set up for."""
+    return sorted(s.speech, key=lambda name: name != first)
+
+
+def ears(s: Settings, language: str, first: str | None = None) -> stt.STT[Any]:
     def one(name: str) -> stt.STT[Any]:
         if name == "azure":
             return azure.STT(speech_key=s.env["AZURE_SPEECH_KEY"], speech_region=s.env["AZURE_SPEECH_REGION"], language=VOICES[language]["azure"]["locale"])
         # enable_logging=False asks for no storage of the speech. ElevenLabs grants it only to enterprise plans.
         return elevenlabs.STT(api_key=s.env["ELEVEN_API_KEY"], model="scribe_v3_live", language_code=language, enable_logging=False)
 
-    found = [one(name) for name in s.speech]
+    found = [one(name) for name in _order(s, first)]
     return found[0] if len(found) == 1 else stt.FallbackAdapter(found)
 
 
-def voice(s: Settings, language: str) -> tts.TTS[Any]:
+def voice(s: Settings, language: str, first: str | None = None) -> tts.TTS[Any]:
     profile = VOICES[language]
     found: list[tts.TTS[Any]] = []
-    for name in s.speech:
+    for name in _order(s, first):
         if name == "azure":
             v = profile["azure"]
             found.append(azure.TTS(speech_key=s.env["AZURE_SPEECH_KEY"], speech_region=s.env["AZURE_SPEECH_REGION"], voice=v["voice"], language=v["locale"], prosody=azure.tts.ProsodyConfig(rate=v["rate"])))

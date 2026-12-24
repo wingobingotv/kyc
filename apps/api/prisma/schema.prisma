@@ -108,13 +108,15 @@ model Tenant {
   dataKeyWrapped        Bytes    @map("data_key_wrapped")
   createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  keys      TenantKey[]
-  users     ExternalUser[]
-  workflows Workflow[]
-  admins    Admin[]
-  endpoints WebhookEndpoint[]
-  calls     CallSettings?
-  recording RecordingSettings?
+  keys        TenantKey[]
+  users       ExternalUser[]
+  workflows   Workflow[]
+  admins      Admin[]
+  endpoints   WebhookEndpoint[]
+  calls       CallSettings?
+  recording   RecordingSettings?
+  declaration DeclarationSettings?
+  speech      SpeechSettings?
 
   @@map("tenants")
 }
@@ -151,6 +153,35 @@ model RecordingSettings {
   tenant        Tenant  @relation(fields: [tenantId], references: [id])
 
   @@map("recording_settings")
+}
+
+/// The spoken declaration: whether a platform asks for it, and in which words.
+model DeclarationSettings {
+  tenantId   String  @id @map("tenant_id") @db.Uuid
+  /// For the whole platform. A workflow can differ, and so can a single case.
+  required   Boolean @default(true)
+  /// By language, each with {name}, {platform} and {code}. A language that is missing uses our own text.
+  templates  Json    @default("{}")
+  maxSeconds Int     @default(20) @map("max_seconds")
+  tenant     Tenant  @relation(fields: [tenantId], references: [id])
+
+  @@map("declaration_settings")
+}
+
+/// Who turns speech into text, and who speaks first in calls.
+model SpeechSettings {
+  tenantId              String  @id @map("tenant_id") @db.Uuid
+  /// own (our server) or elevenlabs. Only for the declaration.
+  declarations          String  @default("own")
+  /// azure or elevenlabs. Null: as the server is set up.
+  callsFirst            String? @map("calls_first")
+  /// Where ElevenLabs' written permission is filed. Without it nothing is sent there.
+  elevenLabsPermission  String? @map("elevenlabs_permission")
+  /// Asks ElevenLabs to keep nothing. They grant it to enterprise accounts only and refuse the others.
+  elevenLabsKeepNothing Boolean @default(true) @map("elevenlabs_keep_nothing")
+  tenant                Tenant  @relation(fields: [tenantId], references: [id])
+
+  @@map("speech_settings")
 }
 
 model TenantKey {
@@ -202,11 +233,13 @@ model ExternalUser {
 }
 
 model Workflow {
-  id       String            @id @db.Uuid
-  tenantId String            @map("tenant_id") @db.Uuid
-  key      String
-  tenant   Tenant            @relation(fields: [tenantId], references: [id])
-  versions WorkflowVersion[]
+  id          String            @id @db.Uuid
+  tenantId    String            @map("tenant_id") @db.Uuid
+  key         String
+  /// Null: as the platform's settings say.
+  declaration Boolean?
+  tenant      Tenant            @relation(fields: [tenantId], references: [id])
+  versions    WorkflowVersion[]
 
   @@unique([tenantId, key])
   @@unique([tenantId, id])
@@ -240,7 +273,7 @@ model Case {
   language           String
   callMode           String     @map("call_mode")
   /// The platform can keep recording out of a single case. It cannot switch it on against its settings.
-  recordCalls      Boolean          @default(true) @map("record_calls")
+  recordCalls        Boolean    @default(true) @map("record_calls")
   mandatory          Boolean    @default(true)
   redirectAfterLogin Boolean    @default(true) @map("redirect_after_login")
   restrictionLevel   String     @map("restriction_level")
@@ -253,8 +286,8 @@ model Case {
   createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  externalUser    ExternalUser       @relation(fields: [tenantId, externalUserId], references: [tenantId, id])
-  workflowVersion WorkflowVersion    @relation(fields: [tenantId, workflowVersionId], references: [tenantId, id])
+  externalUser    ExternalUser        @relation(fields: [tenantId, externalUserId], references: [tenantId, id])
+  workflowVersion WorkflowVersion     @relation(fields: [tenantId, workflowVersionId], references: [tenantId, id])
   steps           Step[]
   sessions        Session[]
   evidence        Evidence[]
@@ -268,6 +301,8 @@ model Case {
   support         SupportRequest[]
   calls           Call[]
   recordings      Recording[]
+  challenges      LivenessChallenge[]
+  declarations    Declaration[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, dueAt])
@@ -276,20 +311,22 @@ model Case {
 }
 
 model Step {
-  id          String        @id @db.Uuid
-  tenantId    String        @map("tenant_id") @db.Uuid
-  caseId      String        @map("case_id") @db.Uuid
-  type        String
-  status      StepStatus    @default(PENDING)
-  position    Int
-  maxAttempts Int           @map("max_attempts")
-  attempts    Int           @default(0)
+  id           String              @id @db.Uuid
+  tenantId     String              @map("tenant_id") @db.Uuid
+  caseId       String              @map("case_id") @db.Uuid
+  type         String
+  status       StepStatus          @default(PENDING)
+  position     Int
+  maxAttempts  Int                 @map("max_attempts")
+  attempts     Int                 @default(0)
   /// Why the user has to repeat the step, or why a person has to look at it.
-  code        String?
-  updatedAt   DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
-  case        Case          @relation(fields: [tenantId, caseId], references: [tenantId, id])
-  tries       StepAttempt[]
-  evidence    Evidence[]
+  code         String?
+  updatedAt    DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  case         Case                @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  tries        StepAttempt[]
+  evidence     Evidence[]
+  challenges   LivenessChallenge[]
+  declarations Declaration[]
 
   @@unique([caseId, type])
   @@unique([tenantId, id])
@@ -329,6 +366,8 @@ model Evidence {
   case         Case             @relation(fields: [tenantId, caseId], references: [tenantId, id])
   step         Step             @relation(fields: [tenantId, stepId], references: [tenantId, id])
   access       EvidenceAccess[]
+  fields       DocumentField[]
+  declaration  Declaration?
 
   @@unique([stepId, kind, version])
   @@unique([tenantId, id])
@@ -359,11 +398,19 @@ model DocumentField {
   name          String
   originalEnc   Bytes            @map("original_enc")
   normalizedEnc Bytes            @map("normalized_enc")
+  /// USER, OCR (printed text) or MRZ (machine-readable lines).
   source        String
+  /// The one the document is printed in: persian or gregorian. Only for dates that were read.
+  calendar String?
+  /// How sure the reader was. Null for what the user typed.
+  confidence    Float?
+  /// The picture it was read from.
+  evidenceId    String?          @map("evidence_id") @db.Uuid
   /// Result of a rule check on the value, for example CHECK_DIGIT_INVALID.
   checkCode     String?          @map("check_code")
   createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   document      IdentityDocument @relation(fields: [tenantId, documentId], references: [tenantId, id])
+  evidence      Evidence?        @relation(fields: [tenantId, evidenceId], references: [tenantId, id])
 
   @@index([documentId])
   @@map("document_fields")
@@ -374,6 +421,9 @@ model EngineResult {
   tenantId         String   @map("tenant_id") @db.Uuid
   caseId           String   @map("case_id") @db.Uuid
   stepType         String   @map("step_type")
+  /// What was examined, for example DOCUMENT_FRONT:SELFIE or TURN_LEFT.
+  subject          String?
+  evidenceIds      String[] @map("evidence_ids") @db.Uuid
   verdict          Verdict
   /// Only ever a number the engine returned. Null when it returned none.
   score            Float?
@@ -382,6 +432,8 @@ model EngineResult {
   modelVersion     String?  @map("model_version")
   thresholdVersion String?  @map("threshold_version")
   codes            String[]
+  /// Measurements of the picture, such as the distance between the eyes in pixels.
+  quality          Json?
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   case             Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
 
@@ -390,22 +442,82 @@ model EngineResult {
 }
 
 model Session {
-  id         String        @id @db.Uuid
-  tenantId   String        @map("tenant_id") @db.Uuid
-  caseId     String        @map("case_id") @db.Uuid
-  status     SessionStatus @default(CREATED)
-  tokenHash  Bytes?        @unique @map("token_hash")
-  returnUrl  String        @map("return_url")
-  expiresAt  DateTime      @map("expires_at") @db.Timestamptz(3)
-  lastSeenAt DateTime?     @map("last_seen_at") @db.Timestamptz(3)
-  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  case       Case          @relation(fields: [tenantId, caseId], references: [tenantId, id])
-  grants     AuthGrant[]
-  calls      Call[]
+  id           String              @id @db.Uuid
+  tenantId     String              @map("tenant_id") @db.Uuid
+  caseId       String              @map("case_id") @db.Uuid
+  status       SessionStatus       @default(CREATED)
+  tokenHash    Bytes?              @unique @map("token_hash")
+  returnUrl    String              @map("return_url")
+  expiresAt    DateTime            @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt   DateTime?           @map("last_seen_at") @db.Timestamptz(3)
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  case         Case                @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  grants       AuthGrant[]
+  calls        Call[]
+  challenges   LivenessChallenge[]
+  declarations Declaration[]
 
   @@unique([tenantId, id])
   @@index([caseId, status])
   @@map("sessions")
+}
+
+/// One movement that the user was asked for. The next one is chosen and shown only after this one was made.
+model LivenessChallenge {
+  id         String    @id @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  caseId     String    @map("case_id") @db.Uuid
+  stepId     String    @map("step_id") @db.Uuid
+  sessionId  String    @map("session_id") @db.Uuid
+  /// 1 to 3. After a failure the user starts again at 1.
+  position   Int
+  action     String
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  answeredAt DateTime? @map("answered_at") @db.Timestamptz(3)
+  /// MADE, NOT_MADE, UNCHECKED (no engine) or EXPIRED.
+  outcome    String?
+  case       Case      @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  step       Step      @relation(fields: [tenantId, stepId], references: [tenantId, id])
+  session    Session   @relation(fields: [tenantId, sessionId], references: [tenantId, id])
+
+  @@index([stepId, createdAt])
+  @@map("liveness_challenges")
+}
+
+/// A sentence with a code of its own, good for one session and a few minutes, and what became of it.
+model Declaration {
+  id         String    @id @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  caseId     String    @map("case_id") @db.Uuid
+  stepId     String    @map("step_id") @db.Uuid
+  sessionId  String    @map("session_id") @db.Uuid
+  language   String
+  /// The three are gone when the video is deleted.
+  textEnc    Bytes?    @map("text_enc")
+  nameEnc    Bytes?    @map("name_enc")
+  codeEnc    Bytes?    @map("code_enc")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  evidenceId String?   @map("evidence_id") @db.Uuid
+  receivedAt DateTime? @map("received_at") @db.Timestamptz(3)
+  checkedAt  DateTime? @map("checked_at") @db.Timestamptz(3)
+  seconds    Float?
+  /// What was heard, by whom, and how sure it was.
+  heardEnc   Bytes?    @map("heard_enc")
+  heardBy    String?   @map("heard_by")
+  confidence Float?
+  codeHeard  Boolean?  @map("code_heard")
+  nameHeard  Boolean?  @map("name_heard")
+  textHeard  Boolean?  @map("text_heard")
+  case       Case      @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  step       Step      @relation(fields: [tenantId, stepId], references: [tenantId, id])
+  session    Session   @relation(fields: [tenantId, sessionId], references: [tenantId, id])
+  evidence   Evidence? @relation(fields: [tenantId, evidenceId], references: [tenantId, id])
+
+  @@unique([tenantId, evidenceId])
+  @@index([stepId, createdAt])
+  @@map("declarations")
 }
 
 /// A voice call with the AI officer. Holds that it took place, never what was said.
@@ -440,22 +552,22 @@ model Call {
 
 /// Exists only when the user agreed to it. Holds what was agreed, whatever the settings say later.
 model Recording {
-  id            String           @id @db.Uuid
-  tenantId      String           @map("tenant_id") @db.Uuid
-  caseId        String           @map("case_id") @db.Uuid
-  callId        String           @map("call_id") @db.Uuid
+  id            String            @id @db.Uuid
+  tenantId      String            @map("tenant_id") @db.Uuid
+  caseId        String            @map("case_id") @db.Uuid
+  callId        String            @map("call_id") @db.Uuid
   mode          String
   required      Boolean
   transcript    Boolean
   quality       String
-  retentionDays Int              @map("retention_days")
-  status        RecordingStatus  @default(STARTING)
-  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  finishedAt    DateTime?        @map("finished_at") @db.Timestamptz(3)
-  deleteAfter   DateTime?        @map("delete_after") @db.Timestamptz(3)
-  deletedAt     DateTime?        @map("deleted_at") @db.Timestamptz(3)
-  case          Case             @relation(fields: [tenantId, caseId], references: [tenantId, id])
-  call          Call             @relation(fields: [tenantId, callId], references: [tenantId, id])
+  retentionDays Int               @map("retention_days")
+  status        RecordingStatus   @default(STARTING)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt    DateTime?         @map("finished_at") @db.Timestamptz(3)
+  deleteAfter   DateTime?         @map("delete_after") @db.Timestamptz(3)
+  deletedAt     DateTime?         @map("deleted_at") @db.Timestamptz(3)
+  case          Case              @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  call          Call              @relation(fields: [tenantId, callId], references: [tenantId, id])
   parts         RecordingPart[]
   lines         TranscriptLine[]
   access        RecordingAccess[]
@@ -706,20 +818,20 @@ model Job {
 }
 
 model Admin {
-  id           String           @id @db.Uuid
-  tenantId     String           @map("tenant_id") @db.Uuid
-  email        String           @unique
+  id           String            @id @db.Uuid
+  tenantId     String            @map("tenant_id") @db.Uuid
+  email        String            @unique
   name         String
   role         AdminRole
-  passwordHash String           @map("password_hash")
-  totpEnc      Bytes            @map("totp_enc")
+  passwordHash String            @map("password_hash")
+  totpEnc      Bytes             @map("totp_enc")
   /// Last accepted time step, so a code cannot be used twice.
-  totpStep     Int              @default(0) @map("totp_step")
-  failures     Int              @default(0)
-  lockedUntil  DateTime?        @map("locked_until") @db.Timestamptz(3)
-  disabledAt   DateTime?        @map("disabled_at") @db.Timestamptz(3)
-  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  tenant       Tenant           @relation(fields: [tenantId], references: [id])
+  totpStep     Int               @default(0) @map("totp_step")
+  failures     Int               @default(0)
+  lockedUntil  DateTime?         @map("locked_until") @db.Timestamptz(3)
+  disabledAt   DateTime?         @map("disabled_at") @db.Timestamptz(3)
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  tenant       Tenant            @relation(fields: [tenantId], references: [id])
   sessions     AdminSession[]
   notes        AdminNote[]
   access       EvidenceAccess[]

@@ -27,7 +27,7 @@ export function callHost(): string | null {
 }
 
 /** A new nonce for every page, and only our own API may be called. With calls, also the media server. `player`: recordings are played from our API. */
-export function securityHeaders(request: NextRequest, options: { camera: boolean; calls?: string | null; player?: boolean }): NextResponse {
+export function securityHeaders(request: NextRequest, options: { camera: boolean; microphone?: boolean; calls?: string | null; player?: boolean }): NextResponse {
   const nonce = randomBytes(18).toString("base64");
   const policy = [
     "default-src 'none'", `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`, "style-src 'self' 'unsafe-inline'", "img-src 'self' blob: data:", "font-src 'self'", `media-src 'self' blob:${options.player ? ` ${apiOrigin()}` : ""}`,
@@ -38,7 +38,7 @@ export function securityHeaders(request: NextRequest, options: { camera: boolean
   inner.set("content-security-policy", policy);
   const response = NextResponse.next({ request: { headers: inner } });
   response.headers.set("content-security-policy", policy);
-  response.headers.set("permissions-policy", `camera=(${options.camera ? "self" : ""}), microphone=(${options.calls ? "self" : ""}), geolocation=(), payment=(), usb=()`);
+  response.headers.set("permissions-policy", `camera=(${options.camera ? "self" : ""}), microphone=(${options.microphone ? "self" : ""}), geolocation=(), payment=(), usb=()`);
   response.headers.set("referrer-policy", "no-referrer");
   response.headers.set("x-content-type-options", "nosniff");
   response.headers.set("cross-origin-opener-policy", "same-origin");

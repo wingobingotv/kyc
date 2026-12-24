@@ -16,7 +16,7 @@ import { PrismaClient, type AdminRole, type Tenant } from "../src/gen/client.js"
 import { buildServer } from "../src/http/server.js";
 import { createAdmin } from "../src/services/admins.js";
 import { addTenantKey, addWebhook, createTenant } from "../src/services/tenants.js";
-import { deliverWebhooks, processCases, sendNotifications } from "../src/services/worker.js";
+import { checkDeclarations, deliverWebhooks, processCases, sendNotifications } from "../src/services/worker.js";
 
 export const WEB = "https://kyc.test";
 export const ADMIN = "https://admin.kyc.test";
@@ -98,15 +98,15 @@ export class World {
     w.app = {
       config: {
         production: false, host: "127.0.0.1", port: 0, databaseUrl: "", masterKey: randomBytes(32), signingKeyId: "kyc-1", signingKey: generateKeyPairSync("ed25519").privateKey,
-        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, faces: true, recordingsDir: null, smtpUrl: null, mailFrom: "",
+        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, faces: true, recordingsDir: null, smtpUrl: null, mailFrom: "", engine: null, elevenLabsKey: null,
       },
       db: new PrismaClient({ adapter: new PrismaPGlite(w.pg) }),
       storage: w.storage,
       mailer: { configured: true, send: async (mail) => void w.mails.push(mail) },
       webhooks: { send: (url, headers, body) => w.webhook(headers, new URL(url).pathname, body) },
       rooms: w.rooms,
-      faceMatch: notConfigured,
-      passiveLiveness: notConfigured,
+      engines: notConfigured,
+      speech: { own: null, elevenLabs: null },
       log: pino({ level: "silent" }),
       now: () => w.time,
     };
@@ -191,9 +191,24 @@ export class Person {
   async step(): Promise<{ id: string; type: string; problem: string | null }> {
     return (await this.get("/v1/me/verification")).body.current_step;
   }
+  /** One movement: asks for it, waits as long as the browser films, and sends the pictures. */
+  async move(stepId: string): Promise<Http> {
+    const asked = await this.post(`/v1/me/steps/${stepId}/challenge`);
+    if (asked.status !== 200) return asked;
+    this.world.advance(3000);
+    return this.upload(`/v1/me/steps/${stepId}/movement`, await photo(1000, 600));
+  }
+  /** The declaration, up to the worker's answer. */
+  async declare(stepId: string): Promise<Http> {
+    const begun = await this.post(`/v1/me/steps/${stepId}/declaration`, { consent: true, language: "fa-IR" });
+    if (begun.status !== 201) return begun;
+    const sent = await this.upload(`/v1/me/steps/${stepId}/declarations/${begun.body.id}/video`, VIDEO);
+    await checkDeclarations(this.world.app);
+    return sent;
+  }
   /** Does the current step if it is one of these, and says which step comes next. */
-  async complete(options: { biometric?: boolean; type?: string; until?: string } = {}): Promise<void> {
-    for (let i = 0; i < 12; i++) {
+  async complete(options: { biometric?: boolean; type?: string; until?: string; details?: object } = {}): Promise<void> {
+    for (let i = 0; i < 20; i++) {
       const step = await this.step();
       if (!step || step.type === options.until) return;
       const at = `/v1/me/steps/${step.id}`;
@@ -204,7 +219,9 @@ export class Person {
         DOCUMENT_FRONT: async () => this.upload(`${at}/image`, await photo()),
         DOCUMENT_BACK: async () => this.upload(`${at}/image`, await photo()),
         PASSIVE_LIVENESS: async () => this.upload(`${at}/image`, await photo()),
-        DOCUMENT_ANALYSIS: async () => this.post(`${at}/details`, DETAILS),
+        DOCUMENT_ANALYSIS: async () => this.post(`${at}/details`, options.details ?? DETAILS),
+        ACTIVE_LIVENESS: async () => this.move(step.id),
+        VIDEO_DECLARATION: async () => this.declare(step.id),
       } as Record<string, () => Promise<Http>>)[step.type]!();
       if (res.status >= 300) throw new Error(`${step.type} answered ${res.status} ${JSON.stringify(res.body)}`);
     }
@@ -213,6 +230,9 @@ export class Person {
 
 /** 0123456789 has a correct check digit and belongs to a test, not to a person. */
 export const DETAILS = { full_name: "سارا نمونه", date_of_birth: "۱۳۷۰/۰۱/۱۵", document_number: "۰۱۲۳۴۵۶۷۸۹", expiry_date: "1410/01/01", calendar: "persian" };
+
+/** Begins like a WebM file. It holds no picture and no sound; the engines in these tests are asked nothing real. */
+export const VIDEO = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), randomBytes(20_000)]);
 
 /** Random grey noise: sharp, and bright enough. It shows nobody. */
 export function photo(width = 1200, height = 800, options: { blur?: boolean; dark?: boolean } = {}): Promise<Buffer> {

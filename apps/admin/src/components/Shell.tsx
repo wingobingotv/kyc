@@ -40,6 +40,7 @@ export function Shell({ children }: { children: ReactNode }): ReactNode {
         <nav aria-label={t("nav")} className="flex gap-1">
           {link("/", t("nav.cases"), path === "/" || path.startsWith("/cases"))}
           {me.may.operate ? link("/deliveries", t("nav.deliveries"), path === "/deliveries") : null}
+          {me.may.settings ? link("/settings", t("nav.settings"), path === "/settings") : null}
         </nav>
         <div className="ms-auto flex flex-wrap items-center gap-3">
           <p className="text-sm"><bdi>{me.name}</bdi> <span className="text-soft">({code("role", me.role)})</span></p>

@@ -35,6 +35,11 @@ x-api-env: &api-env
   OFFICER_FACE: ${OFFICER_FACE:-}
   # Where the recorder leaves its files. Empty: nothing is recorded. See "Recording calls" in README.md.
   RECORDINGS_DIR: ${CALL_RECORDING:+/recordings}
+  # Empty token: people check everything. See "Checking documents, faces and declarations" in README.md.
+  ENGINE_URL: http://engine:8100
+  ENGINE_TOKEN: ${ENGINE_TOKEN:-}
+  # Turns declarations into text only for platforms whose administrators chose ElevenLabs.
+  ELEVEN_API_KEY: ${ELEVEN_API_KEY:-}
 
 services:
   postgres:
@@ -123,6 +128,21 @@ services:
     ports: ["127.0.0.1:54202:3000"]
     networks: [public]
     healthcheck: *site-health
+
+  # ---- Documents, faces and speech. Starts only when COMPOSE_PROFILES contains `engine`; ENGINE_TOKEN must be set too.
+  # It has no way to the internet, no access to the database or the files, and keeps nothing.
+  engine:
+    <<: *service
+    image: kyc-engine
+    build: { context: ., target: engine }
+    profiles: [engine]
+    environment: { ENGINE_TOKEN: "${ENGINE_TOKEN:-}" }
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [data]
+    # Measured: 3.3 GB with both speech models in use. More than this would take memory from the database.
+    mem_limit: 6g
+    healthcheck: { test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/healthz', timeout=4)"], interval: 30s, timeout: 5s, retries: 3, start_period: 60s }
 
   # ---- Voice calls. Both start only when COMPOSE_PROFILES in .env contains `calls`.
   # The media server. A separate one: it shares no room, key or port with the live shows.

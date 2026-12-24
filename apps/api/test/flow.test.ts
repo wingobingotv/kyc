@@ -54,7 +54,7 @@ describe("the whole journey", () => {
     const review = (await reviewer.get(`/v1/admin/cases/${platform.cases.get("u-1")!.caseId}`)).body;
     expect(review.status).toBe("UNDER_REVIEW");
     // Nothing checked the face, and the record says so.
-    expect(review.results.map((r: { step: string; verdict: string; score: null }) => [r.step, r.verdict, r.score])).toEqual([["PASSIVE_LIVENESS", "NOT_CONFIGURED", null], ["FACE_MATCHING", "NOT_CONFIGURED", null]]);
+    expect(review.results.map((r: { step: string; verdict: string; score: null }) => [r.step, r.verdict, r.score])).toEqual(["ACTIVE_LIVENESS", "ACTIVE_LIVENESS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "VIDEO_DECLARATION", "FACE_MATCHING", "FACE_MATCHING"].map((step) => [step, "NOT_CONFIGURED", null]));
     expect(review.document.fields.map((f: { name: string; normalized: string; check: null }) => [f.name, f.normalized, f.check])).toEqual([
       ["full_name", "سارا نمونه", null], ["date_of_birth", "1991-04-04", null], ["document_number", "0123456789", null], ["expiry_date", "2031-03-21", null],
     ]);
@@ -81,7 +81,7 @@ describe("the whole journey", () => {
     expect(all.rows.length).toBeGreaterThan(4);
     expect(all.rows.map((r) => r.row).join()).not.toMatch(/نمونه|0123456789|player@/);
     for (const [key, data] of w.storage.objects) {
-      expect(key).toMatch(new RegExp(`^tenant/${tenant.id}/cases/[\\w-]+/(documents|facial-evidence)/[\\w-]+$`));
+      expect(key).toMatch(new RegExp(`^tenant/${tenant.id}/cases/[\\w-]+/(documents|facial-evidence|liveness|declarations)/[\\w-]+$`));
       expect(data[0]).toBe(1);
       expect(data.subarray(0, 64).includes(Buffer.from([0xff, 0xd8, 0xff]))).toBe(false);
     }
@@ -152,9 +152,9 @@ describe("steps", () => {
     await submitted("u-noface", { biometric: false });
     const view = (await reviewer.get(`/v1/admin/cases/${platform.cases.get("u-noface")!.caseId}`)).body;
     expect(view.status).toBe("UNDER_REVIEW");
-    expect(view.steps.filter((s: { code: string }) => s.code === "BIOMETRIC_DECLINED").map((s: { type: string }) => s.type)).toEqual(["PASSIVE_LIVENESS", "FACE_MATCHING"]);
+    expect(view.steps.filter((s: { code: string }) => s.code === "BIOMETRIC_DECLINED").map((s: { type: string }) => s.type)).toEqual(["ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "FACE_MATCHING"]);
     expect(view.evidence.map((e: { kind: string }) => e.kind)).not.toContain("SELFIE");
-    expect(view.results).toEqual([]);
+    expect(view.results.map((r: { step: string }) => r.step)).toEqual(["VIDEO_DECLARATION"]);
     const again = await reviewer.post(url("u-noface", "/resubmission"), { expected_version: view.case_version, steps: [{ type: "PASSIVE_LIVENESS", reason_code: "UNCLEAR" }] });
     expect(again.status).toBe(400);
     expect((await reviewer.post(url("u-noface", "/resubmission"), { expected_version: view.case_version, steps: [{ type: "DOCUMENT_FRONT", reason_code: "UNCLEAR" }] })).status).toBe(200);

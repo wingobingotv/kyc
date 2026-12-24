@@ -18,6 +18,10 @@ export interface Config {
   faces: boolean;
   /** Where the recorder leaves its files for the worker. The recorder has the same folder under the same name. Null: nothing can be recorded. */
   recordingsDir: string | null;
+  /** Our own service for documents, faces and speech. Null: a person does all of it. */
+  engine: { url: string; token: string } | null;
+  /** Used only for platforms whose administrators chose it and named the permission. */
+  elevenLabsKey: string | null;
   smtpUrl: string | null;
   mailFrom: string;
 }
@@ -49,6 +53,10 @@ const schema = Joi.object({
   OFFICER_FACE: Joi.string().allow("").default(""),
   // Set only when the recorder runs as well. See "Recording calls" in README.md.
   RECORDINGS_DIR: Joi.string().pattern(/^\/[\w/-]+$/).empty(""),
+  // Both, or neither. See "Checking documents, faces and declarations" in README.md.
+  ENGINE_TOKEN: Joi.string().min(32).empty(""),
+  ENGINE_URL: Joi.string().uri({ scheme: ["http", "https"] }).when("ENGINE_TOKEN", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
+  ELEVEN_API_KEY: Joi.string().empty(""),
   SMTP_URL: Joi.string().uri({ scheme: ["smtp", "smtps"] }).allow("").optional(),
   MAIL_FROM: Joi.string().default("WingoBingo KYC <no-reply@kyc.wingobingo.tv>"),
 }).unknown(true);
@@ -89,6 +97,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       : null,
     faces: Boolean(value.LIVEKIT_PUBLIC_URL && value.OFFICER_FACE),
     recordingsDir: (value.LIVEKIT_PUBLIC_URL && value.RECORDINGS_DIR) || null,
+    engine: value.ENGINE_TOKEN ? { url: value.ENGINE_URL.replace(/\/$/, ""), token: value.ENGINE_TOKEN } : null,
+    elevenLabsKey: value.ELEVEN_API_KEY ?? null,
     smtpUrl: value.SMTP_URL || null,
     mailFrom: value.MAIL_FROM,
   };

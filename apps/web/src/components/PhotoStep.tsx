@@ -5,6 +5,7 @@ import { Button, Notice, Title } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
 import type { StepProps } from "@/types";
 import { useCamera } from "./camera";
+import { useGuide } from "./guide";
 import { Problem } from "./Problem";
 import { useStep } from "./useStep";
 
@@ -18,12 +19,18 @@ export function PhotoStep({ view, step, next }: StepProps): ReactNode {
   const [photo, setPhoto] = useState<{ blob: Blob; url: string } | null>(null);
   const face = step.type === "PASSIVE_LIVENESS";
   const { video, state, retry, take } = useCamera(face ? "user" : "environment", !photo);
+  // The first photo is taken by itself when the picture is good. Whoever wants another one presses the button.
+  const [auto, setAuto] = useState(true);
   useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url); }, [photo]);
 
   const front = view.document?.type === "PASSPORT" ? "front.passport" : "front.title";
   const title = t(face ? "face.title" : step.type === "DOCUMENT_BACK" ? "back.title" : front);
   const broken = state === "blocked" || state === "missing";
-  const shoot = (): void => void take().then((blob) => setPhoto({ blob, url: URL.createObjectURL(blob) }), retry);
+  const shoot = (): void => {
+    setAuto(false);
+    void take().then((blob) => setPhoto({ blob, url: URL.createObjectURL(blob) }), retry);
+  };
+  const advice = useGuide(video, state === "ready" && !photo, auto ? shoot : null);
   const confirm = (blob: Blob): void => send(async () => {
     const { accepted } = await api.post<{ accepted: boolean }>(`/me/steps/${step.id}/image`, blob);
     if (!accepted) setPhoto(null);
@@ -48,6 +55,7 @@ export function PhotoStep({ view, step, next }: StepProps): ReactNode {
           </>
         )}
       </div>
+      {photo || !advice ? null : <p role="status" className={`text-center font-semibold ${advice === "good" ? "text-main" : "text-warn"}`}>{t(advice === "good" && !auto ? "guide.ready" : `guide.${advice}`)}</p>}
       {broken ? <Notice tone="bad">{t(`camera.${state}`)}</Notice> : null}
       {error ? <Notice tone="bad">{error}</Notice> : null}
       <div className="mt-auto grid gap-2">

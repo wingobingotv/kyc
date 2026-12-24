@@ -26,10 +26,11 @@ beforeAll(async () => {
   const admin = await w.admin(a.tenant, "SENIOR_REVIEWER");
   const [evidence] = (await admin.get(`/v1/verification-cases/${caseId}/evidence`)).body;
   await owner.post("/v1/me/support-requests", { kind: "PRIVATE_CONCERN" });
+  const declarationId = (await admin.get(`/v1/admin/cases/${caseId}`)).body.declarations[0].id as string;
   const [help] = (await admin.get(`/v1/admin/cases/${caseId}`)).body.support_requests;
   const link = (await admin.post(`/v1/evidence/${evidence.id}/access-token`, { reason: "Isolation test" })).body.url as string;
   const [delivery] = (await admin.get("/v1/admin/webhook-deliveries")).body;
-  ids = { caseId, sessionId: session.body.session_id, stepId, externalUserId: "a-user", evidenceId: evidence.id, deliveryId: delivery.id, supportRequestId: help.id, token: link.split("/").at(-1)!, ...(await recording(a.tenant.id)) };
+  ids = { caseId, sessionId: session.body.session_id, stepId, externalUserId: "a-user", evidenceId: evidence.id, deliveryId: delivery.id, supportRequestId: help.id, declarationId, token: link.split("/").at(-1)!, ...(await recording(a.tenant.id)) };
 });
 afterAll(() => w.stop());
 beforeEach(() => w.advance(61_000));
@@ -51,7 +52,7 @@ const BODIES: Record<string, unknown> = {
   approve: { expected_version: 1, reason_code: "OK_CONFIRMED" }, reject: { expected_version: 1, reason_code: "OK_CONFIRMED" }, cancel: { expected_version: 1, reason_code: "OK_CONFIRMED" },
   resubmission: { expected_version: 1, steps: [{ type: "DOCUMENT_FRONT", reason_code: "UNCLEAR" }] }, extend: { expected_version: 1, due_at: later },
   notes: { text: "note" }, "access-token": { reason: "Isolation test" }, access: { reason: "Isolation test" }, consents: { privacy: true, biometric: true, language: "en" }, "device-check": { camera: true },
-  document: { country: "IR", type: "PASSPORT" }, details: { full_name: "x", date_of_birth: "1990-01-01", document_number: "1", calendar: "gregorian" },
+  declaration: { expected_version: 1, reason_code: "OK_CONFIRMED", required: false }, document: { country: "IR", type: "PASSPORT" }, details: { full_name: "x", date_of_birth: "1990-01-01", document_number: "1", calendar: "gregorian" },
 };
 const fill = (path: string): string => `/v1${path.replace(/\{(\w+)\}/g, (_, name: string) => ids[name]!)}`;
 
@@ -72,7 +73,7 @@ describe("tenant isolation", () => {
     const tried: string[] = [];
     for (const spec of routes(w.app).filter((s) => s.path.includes("{") && !s.access.includes("public"))) {
       const path = fill(spec.path);
-      const body = BODIES[path.split("/").at(-1)!] ?? {};
+      const body = spec.path === "/me/steps/{stepId}/declaration" ? { consent: true, language: "en" } : BODIES[path.split("/").at(-1)!] ?? {};
       const answers: { status: number; body: unknown }[] = [];
       if (spec.access.includes("platform")) answers.push(await b.platform.call(spec.method, path, spec.method === "POST" ? (body as object) : undefined));
       if (spec.access.includes("admin")) answers.push(spec.method === "GET" ? await admin.get(path) : await admin.post(path, body));
@@ -181,7 +182,7 @@ describe("platform requests", () => {
     expect(all.map((r) => r.status).sort()).toEqual([200, 200, 201]);
   });
   it("are refused, not half done, when they ask for something this version lacks", async () => {
-    for (const extra of [{ call_mode: "video" }, { required_steps: ["ACTIVE_LIVENESS"] }, { workflow_id: "other" }]) {
+    for (const extra of [{ call_mode: "video" }, { required_steps: ["PROOF_OF_ADDRESS"] }, { workflow_id: "other" }]) {
       expect((await a.platform.call<{ error: { code: string } }>("POST", "/v1/verification-cases", { ...create, external_user_id: "x", ...extra })).body.error.code).toBe("WORKFLOW_UNSUPPORTED");
     }
     expect((await a.platform.call("POST", "/v1/verification-cases", { ...create, balance: 5 })).status).toBe(400);

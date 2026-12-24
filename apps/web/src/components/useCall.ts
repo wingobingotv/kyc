@@ -38,8 +38,12 @@ export interface Call {
   mute: () => void;
   unsilence: () => void;
   end: () => void;
+  /** While the user is filmed, the officer hears nothing and is not heard: its voice must not be in that film. */
+  hush: (quiet: boolean) => void;
+  /** A second line from the open microphone, or null. Some phones give a page only one microphone. */
+  borrow: () => MediaStreamTrack | null;
 }
-type State = Omit<Call, "start" | "show" | "hide" | "mute" | "unsilence" | "end">;
+type State = Omit<Call, "start" | "show" | "hide" | "mute" | "unsilence" | "end" | "hush" | "borrow">;
 /** The face has a room of its own, because its maker must not hear the user. */
 interface Face {
   room?: Room;
@@ -55,6 +59,8 @@ interface Running {
   weak?: ReturnType<typeof setTimeout>;
   agreed: string | null;
   unrecorded?: ReturnType<typeof setTimeout>;
+  /** What the officer's voice comes out of. */
+  sounds: Set<HTMLMediaElement>;
 }
 const QUIET: State = { phase: "off", note: null, officer: "listening", caption: "", muted: false, silent: false, connection: "good", video: "off", picture: null, videoNote: null, recording: "none" };
 const NO_FACE = { video: "off", picture: null } as const;
@@ -68,6 +74,14 @@ export function useCall(): Call {
   const [state, setState] = useState<State>(QUIET);
   // The call that counts. Everything an older one still reports is ignored.
   const current = useRef<Running | null>(null);
+  const hushed = useRef(false);
+  const wasMuted = useRef(false);
+  const play = useCallback((call: Running, track: RemoteTrack) => {
+    const sound = track.attach();
+    sound.muted = hushed.current;
+    call.sounds.add(sound);
+    document.body.append(sound);
+  }, []);
 
   const close = useCallback((note: CallNote | null) => {
     const call = current.current;
@@ -150,7 +164,7 @@ export function useCall(): Call {
       room
         .on(RoomEvent.TrackSubscribed, (track, _, from) => {
           if (from.identity !== "face" || !wanted()) return;
-          if (track.kind === Track.Kind.Audio) return void document.body.append(track.attach());
+          if (track.kind === Track.Kind.Audio) return play(call, track);
           face.picture = track;
           // While the officer still speaks in the call, the lips would not move. The voice comes over at the next pause.
           setState((s) => (s.officer === "speaking" ? s : { ...s, video: "on", picture: track }));
@@ -167,11 +181,11 @@ export function useCall(): Call {
       drop(call, asFailure(err).code === "VIDEO_LIMIT" ? "limit" : "gone");
       void api.post("/me/call/video", { on: false, reason: "PROVIDER_FAILURE" }).catch(() => undefined);
     });
-  }, [api, drop, look, watch]);
+  }, [api, drop, look, play, watch]);
 
   const start = useCallback((language: string, offer: VideoOffer | null, agreed: string | null) => {
-    if (current.current) return;
-    const call: Running = { offer, agreed, quality: new Map() };
+    if (current.current || hushed.current) return;
+    const call: Running = { offer, agreed, quality: new Map(), sounds: new Set() };
     current.current = call;
     const alive = (): boolean => current.current === call;
     const change = (part: Partial<State>): void => { if (alive()) setState((s) => ({ ...s, ...part })); };
@@ -202,7 +216,7 @@ export function useCall(): Call {
 
       watch(call, room, RoomEvent);
       room
-        .on(RoomEvent.TrackSubscribed, (track) => { if (track.kind === Track.Kind.Audio) document.body.append(track.attach()); })
+        .on(RoomEvent.TrackSubscribed, (track) => { if (track.kind === Track.Kind.Audio) play(call, track); })
         .on(RoomEvent.TrackUnsubscribed, (track) => { for (const element of track.detach()) element.remove(); })
         .on(RoomEvent.ParticipantConnected, () => change({ phase: "live" }))
         .on(RoomEvent.ParticipantAttributesChanged, (changed) => {
@@ -232,15 +246,31 @@ export function useCall(): Call {
     })().catch((err: unknown) => {
       if (alive()) close(({ CALL_LIMIT: "limit", RECORDING_CHANGED: "changed", RECORDING_REQUIRED: "changed" } as const)[asFailure(err).code] ?? "failed");
     });
-  }, [api, close, giveFace, look, watch]);
+  }, [api, close, giveFace, look, play, watch]);
 
   const show = useCallback(() => { if (current.current?.room) giveFace(current.current); }, [giveFace]);
   const hide = useCallback(() => { if (current.current) takeAway(current.current, "USER"); }, [takeAway]);
   const mute = useCallback(() => {
     const microphone = current.current?.microphone;
-    if (!microphone) return;
+    if (!microphone || hushed.current) return;
     const muted = !microphone.isMuted;
     void (muted ? microphone.mute() : microphone.unmute()).then(() => setState((s) => ({ ...s, muted })));
+  }, []);
+  const hush = useCallback((quiet: boolean) => {
+    if (hushed.current === quiet) return;
+    hushed.current = quiet;
+    const call = current.current;
+    // Not by volume: phones by Apple do not let a page change that.
+    call?.sounds.forEach((sound) => { sound.muted = quiet; });
+    const microphone = call?.microphone;
+    // Someone who had muted the microphone finds it as it was.
+    if (quiet) wasMuted.current = microphone?.isMuted ?? false;
+    if (!wasMuted.current) void (quiet ? microphone?.mute() : microphone?.unmute());
+  }, []);
+  const borrow = useCallback(() => {
+    const track = current.current?.microphone?.mediaStreamTrack.clone() ?? null;
+    if (track) track.enabled = true;
+    return track;
   }, []);
   const unsilence = useCallback(() => { for (const room of [current.current?.room, current.current?.face?.room]) void room?.startAudio(); }, []);
   const end = useCallback(() => {
@@ -248,5 +278,5 @@ export function useCall(): Call {
     void api.post("/me/call/end").catch(() => undefined);
   }, [api, close]);
 
-  return { ...state, start, show, hide, mute, unsilence, end };
+  return { ...state, start, show, hide, mute, unsilence, hush, borrow, end };
 }

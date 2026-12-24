@@ -55,6 +55,50 @@ export interface DocumentDetails {
   calendar: "gregorian" | "persian";
 }
 
+/** What the reader found, in the document's own calendar. */
+export interface ReadField {
+  name: string;
+  value: string;
+  calendar: "gregorian" | "persian" | null;
+  source: "OCR" | "MRZ";
+  confidence: number;
+}
+/** The machine-readable lines have check digits, so they count for more. Then the surer one. */
+const better = (a: ReadField, b: ReadField): number => Number(b.source === "MRZ") - Number(a.source === "MRZ") || b.confidence - a.confidence;
+
+const normalized = (f: ReadField): string => f.name === "full_name" ? normalizeName(f.value) : f.name === "document_number" ? normalizeDocumentNumber(f.value) : f.calendar ? toIsoDate(f.value, f.calendar) ?? "" : f.value;
+/** Adds the comparable form. A date that does not exist was misread and is left out. */
+export function normalizeReading(fields: ReadField[]): (ReadField & { normalized: string })[] {
+  return fields.map((f) => ({ ...f, normalized: normalized(f) })).filter((f) => f.normalized);
+}
+
+/** To fill in the form. The user sees every value and corrects it: nothing read is taken as given. */
+export function prefill(fields: ReadField[]): Partial<DocumentDetails> | null {
+  const best = (name: string): ReadField | undefined => fields.filter((f) => f.name === name).sort(better)[0];
+  const birth = best("date_of_birth");
+  // The form has one calendar for all dates.
+  const calendar = birth?.calendar ?? best("expiry_date")?.calendar ?? null;
+  const expiry = fields.filter((f) => f.name === "expiry_date" && f.calendar === calendar).sort(better)[0];
+  const out = {
+    ...(best("full_name") ? { full_name: best("full_name")!.value } : {}), ...(birth ? { date_of_birth: birth.value } : {}),
+    ...(best("document_number") ? { document_number: best("document_number")!.value } : {}), ...(expiry ? { expiry_date: expiry.value } : {}),
+  };
+  return Object.keys(out).length ? { ...out, ...(calendar ? { calendar } : {}) } : null;
+}
+
+const script = (value: string): "arabic" | "latin" => (/[\u0600-\u06FF]/.test(value) ? "arabic" : "latin");
+const nameKey = (value: string): string => value.normalize("NFD").replace(/[\u0300-\u036F\u064B-\u0655\u0670]/g, "").toUpperCase().replace(/[^\p{L}]+/gu, " ").trim().split(" ").sort().join(" ");
+
+/**
+ * Compares what the user confirmed with what was read. Null: nothing to compare with, for example
+ * a name in Latin letters on the card and in Persian letters in the form.
+ */
+export function agrees(name: string, value: string, read: { name: string; normalized: string }[]): boolean | null {
+  const same = read.filter((r) => r.name === name && (name !== "full_name" || script(r.normalized) === script(value)));
+  if (!same.length) return null;
+  return same.some((r) => (name === "full_name" ? nameKey(r.normalized) === nameKey(value) : r.normalized === value));
+}
+
 export interface CheckedField {
   name: string;
   original: string;

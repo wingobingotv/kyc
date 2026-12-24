@@ -47,11 +47,16 @@ export function Files({ items }: { items: EvidenceItem[] }): ReactNode {
             const title = `${name(item)} · ${t("files.version")} ${number(item.version)}`;
             return (
               <li key={item.id}>
-                <button type="button" onClick={() => setLarge({ title, url })} className="block w-full cursor-zoom-in overflow-hidden rounded-xl border border-line bg-raise text-start">
+                {item.content_type.startsWith("video/") ? (
+                  <figure className="overflow-hidden rounded-xl border border-line bg-raise">
+                    <video src={url} controls playsInline aria-label={title} className="aspect-[4/3] w-full bg-black" />
+                    <figcaption className="px-3 py-2 text-sm font-semibold">{title}</figcaption>
+                  </figure>
+                ) : <button type="button" onClick={() => setLarge({ title, url })} className="block w-full cursor-zoom-in overflow-hidden rounded-xl border border-line bg-raise text-start">
                   {/* A picture from memory: the image optimiser would need an address. */}
                   <span role="img" aria-label={title} className="block aspect-[4/3] bg-contain bg-center bg-no-repeat" style={{ backgroundImage: `url("${url}")` }} />
                   <span className="block px-3 py-2 text-sm font-semibold">{title}</span>
-                </button>
+                </button>}
               </li>
             );
           })}

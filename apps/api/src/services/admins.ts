@@ -2,6 +2,7 @@ import { ApiError, asPlatform, cipherFor, forTenant, notFound, publicId, readId,
 import { hashPassword, newToken, open, seal, sha256, uuid, verifyPassword, verifyTotp } from "../core/crypto.js";
 import type { Admin, AdminRole, CaseStatus, Tenant } from "../gen/client.js";
 import { caseView, loadCase } from "./cases.js";
+import { declarationsOf } from "./declarations.js";
 import { evidenceView } from "./evidence.js";
 import { audit, type Actor } from "./records.js";
 
@@ -10,12 +11,13 @@ const LOCK_AFTER = 5;
 const LOCK_MS = 15 * 60_000;
 
 /** Who may do what. COMPLIANCE can read everything and decide nothing. */
-export const MAY: Record<"decide" | "read" | "openEvidence" | "operate" | "audit", AdminRole[]> = {
+export const MAY: Record<"decide" | "read" | "openEvidence" | "operate" | "audit" | "settings", AdminRole[]> = {
   read: ["REVIEWER", "SENIOR_REVIEWER", "COMPLIANCE", "TENANT_ADMIN"],
   openEvidence: ["REVIEWER", "SENIOR_REVIEWER", "COMPLIANCE"],
   decide: ["REVIEWER", "SENIOR_REVIEWER"],
   operate: ["SENIOR_REVIEWER", "TENANT_ADMIN"],
   audit: ["SENIOR_REVIEWER", "COMPLIANCE"],
+  settings: ["TENANT_ADMIN"],
 };
 
 /** Compared with when the address is unknown, so that both cases take the same time. */
@@ -96,10 +98,11 @@ export async function reviewView(app: App, tx: Tx, tenant: Tenant, id: string, a
     decision: c.decidedAt ? { at: c.decidedAt.toISOString(), by: names?.name ?? null, reason_code: c.decisionReason } : null,
     document: doc && {
       country: doc.country, type: doc.type,
-      fields: doc.fields.map((f) => ({ name: f.name, original: cipher.readText(f.originalEnc, `field:${f.id}:original`), normalized: cipher.readText(f.normalizedEnc, `field:${f.id}:normalized`), source: f.source, check: f.checkCode })),
+      fields: doc.fields.map((f) => ({ name: f.name, original: cipher.readText(f.originalEnc, `field:${f.id}:original`), normalized: cipher.readText(f.normalizedEnc, `field:${f.id}:normalized`), source: f.source, calendar: f.calendar, confidence: f.confidence, evidence_id: f.evidenceId && publicId("evd", f.evidenceId), check: f.checkCode })),
     },
     evidence: evidence.map(evidenceView),
-    results: results.map((r) => ({ step: r.stepType, verdict: r.verdict, score: r.score, engine: r.engine, engine_version: r.engineVersion, codes: r.codes, at: r.createdAt.toISOString() })),
+    declarations: await declarationsOf(app, tx, tenant, id),
+    results: results.map((r) => ({ step: r.stepType, subject: r.subject, evidence_ids: r.evidenceIds.map((e) => publicId("evd", e)), verdict: r.verdict, score: r.score, engine: r.engine, engine_version: r.engineVersion, model_version: r.modelVersion, threshold_version: r.thresholdVersion, quality: r.quality, codes: r.codes, at: r.createdAt.toISOString() })),
     consents: consents.map((x) => ({ kind: x.kind, accepted: x.accepted, version: x.textVersion, language: x.language, at: x.createdAt.toISOString() })),
     support_requests: support.map((s) => ({ id: publicId("sup", s.id), kind: s.kind, at: s.createdAt.toISOString(), handled_at: s.handledAt?.toISOString() ?? null })),
     notes: notes.map((n) => ({ by: n.admin.name, text: cipher.readText(n.bodyEnc, `note:${n.id}`), at: n.createdAt.toISOString() })),

@@ -1,4 +1,5 @@
 import { createPublicKey } from "node:crypto";
+import { Readable } from "node:stream";
 import Joi from "joi";
 import { asPlatform, forTenant, notFound, publicId, readId, type App } from "../core/app.js";
 import { sha256 } from "../core/crypto.js";
@@ -8,9 +9,13 @@ import { OPEN_STATUSES } from "../domain/workflow.js";
 import { addNote, handleSupport, MAY, queue, redeliver, reviewView, signIn, signOut, type QueueQuery } from "../services/admins.js";
 import * as calls from "../services/calls.js";
 import { cancelCase, caseView, createCase, decide, extendCase, loadCase, requestResubmission, statusView, type CreateCaseInput } from "../services/cases.js";
+import { LANGUAGES, type Language } from "../domain/declaration.js";
+import * as declarations from "../services/declarations.js";
 import { evidenceView, grantAccess, MAX_UPLOAD_BYTES, readObject, renderForReview, useAccess } from "../services/evidence.js";
 import * as journey from "../services/journey.js";
+import { nextChallenge, submitMovement } from "../services/liveness.js";
 import * as recordings from "../services/recordings.js";
+import { declarationView, saveDeclaration, saveSpeech, speechView, type DeclarationInput, type SpeechInput } from "../services/settings.js";
 import { createSession, exchangeGrant, revokeSession, sessionView } from "../services/sessions.js";
 import { ADMIN_COOKIE, USER_COOKIE, type Caller, type RouteSpec, type TenantCaller } from "./route.js";
 
@@ -63,6 +68,7 @@ export function routes(app: App): RouteSpec[] {
         language: language.required(),
         call_mode: Joi.string().valid("video", "voice", "hybrid", "guided").default("guided"),
         record_calls: Joi.boolean().default(true),
+        video_declaration: Joi.boolean(),
         required_steps: Joi.array().items(code).max(20),
         due_at: Joi.date().iso(),
         contact: Joi.object({ email: Joi.string().email({ tlds: false }).max(254) }),
@@ -121,6 +127,13 @@ export function routes(app: App): RouteSpec[] {
       handler: async ({ caller, params, body }) => {
         const { tenant, actor } = tenantOf(caller);
         return { status: 200, body: caseView(await inTenant(caller, (tx) => cancelCase(app, tx, tenant, caseId(params), body, actor))) };
+      },
+    }),
+    define<Decision & { required: boolean }>({
+      method: "POST", path: "/verification-cases/{caseId}/declaration", access: ["platform", "admin"], roles: MAY.operate, body: decision.keys({ required: Joi.boolean().required() }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, actor } = tenantOf(caller);
+        return { status: 200, body: caseView(await inTenant(caller, (tx) => declarations.requireDeclaration(app, tx, tenant, caseId(params), body, actor))) };
       },
     }),
     define<{ expected_version: number; due_at: Date }>({
@@ -254,6 +267,32 @@ export function routes(app: App): RouteSpec[] {
       }),
       handler: async ({ caller, params, body }) => {
         await journey.submitDetails(app, userOf(caller), step(params), body);
+        return { status: 204 };
+      },
+    }),
+    define({
+      method: "POST", path: "/me/steps/{stepId}/challenge", access: ["user"],
+      handler: async ({ caller, params }) => ({ status: 200, body: { challenge: await nextChallenge(app, userOf(caller), step(params)) } }),
+    }),
+    define({
+      method: "POST", path: "/me/steps/{stepId}/movement", access: ["user"], binary: MAX_UPLOAD_BYTES,
+      handler: async ({ caller, params, raw }) => ({ status: 200, body: await submitMovement(app, userOf(caller), step(params), raw) }),
+    }),
+    define<{ language: Language; outside: boolean }>({
+      method: "POST", path: "/me/steps/{stepId}/declaration", access: ["user"], body: Joi.object({ consent: Joi.boolean().valid(true).required(), language: language.required(), outside: Joi.boolean().default(false) }),
+      handler: async ({ caller, params, body }) => ({ status: 201, body: await declarations.startDeclaration(app, userOf(caller), step(params), body.language, body.outside) }),
+    }),
+    define({
+      method: "POST", path: "/me/steps/{stepId}/declarations/{declarationId}/video", access: ["user"], binary: MAX_UPLOAD_BYTES,
+      handler: async ({ caller, params, raw }) => {
+        await declarations.submitDeclaration(app, userOf(caller), step(params), readId("dcl", params.declarationId!), raw);
+        return { status: 202, body: {} };
+      },
+    }),
+    define({
+      method: "POST", path: "/me/steps/{stepId}/alternative", access: ["user"],
+      handler: async ({ caller, params }) => {
+        await journey.chooseAlternative(app, userOf(caller), step(params));
         return { status: 204 };
       },
     }),
@@ -415,7 +454,10 @@ export function routes(app: App): RouteSpec[] {
       handler: async ({ caller, params }) => {
         const { tenant, admin } = adminOf(caller);
         const evidence = await inTenant(caller, (tx) => useAccess(app, tx, params.token!, admin.id));
-        return { status: 200, image: await renderForReview(await readObject(app, tenant, evidence)) };
+        const data = await readObject(app, tenant, evidence);
+        // A video goes out as it came in, under the type that its first bytes showed. The browser may not guess another.
+        if (evidence.contentType.startsWith("video/")) return { status: 200, media: { stream: Readable.from([data], { objectMode: false }), type: evidence.contentType, size: data.length, range: null } };
+        return { status: 200, image: await renderForReview(data) };
       },
     }),
     define({
@@ -441,6 +483,37 @@ export function routes(app: App): RouteSpec[] {
       handler: async ({ caller, params, request }) => {
         const { tenant, admin } = adminOf(caller);
         return { status: 200, media: await recordings.playPart(app, tenant, readId("rec", params.recordingId!), readId("part", params.partId!), admin.id, request.headers.range as string | undefined) };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/settings/declaration", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => declarationView(tx, adminOf(caller).tenant)) }),
+    }),
+    define<DeclarationInput>({
+      method: "POST", path: "/admin/settings/declaration", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({
+        required: Joi.boolean().required(), max_seconds: Joi.number().integer().min(10).max(30).required(),
+        templates: Joi.object(Object.fromEntries(LANGUAGES.map((l) => [l, text(500).required()]))).required(),
+        workflows: Joi.array().max(20).unique("workflow_id").items(Joi.object({ workflow_id: text(64).required(), required: Joi.boolean().allow(null).required() })).required(),
+      }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => saveDeclaration(app, tx, tenant, body, actor)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/admin/settings/speech", access: ["admin"], roles: MAY.settings,
+      handler: async ({ caller }) => ({ status: 200, body: await inTenant(caller, (tx) => speechView(app, tx, adminOf(caller).tenant)) }),
+    }),
+    define<SpeechInput>({
+      method: "POST", path: "/admin/settings/speech", access: ["admin"], roles: MAY.settings,
+      body: Joi.object({
+        declarations: Joi.string().valid("own", "elevenlabs").required(), calls_first: Joi.string().valid("azure", "elevenlabs").allow(null).required(),
+        elevenlabs_permission: text(200).min(5).allow(null).required(), elevenlabs_keep_nothing: Joi.boolean().required(),
+      }),
+      handler: async ({ caller, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => saveSpeech(app, tx, tenant, body, actor)) };
       },
     }),
     define({

@@ -39,6 +39,14 @@ class Ticket:
 
 
 @dataclass(frozen=True)
+class Sentence:
+    """What the user reads out in the declaration, without the name. A new one has a new id."""
+
+    id: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Situation:
     language: str
     platform: str
@@ -46,6 +54,9 @@ class Situation:
     step: Step | None
     steps_left: int
     face: Showing | None
+    declaration: Sentence | None
+    # The platform's choice of a speech service, if it made one.
+    speech_first: str | None
     # What the user agreed to before the call.
     recorded: bool
     transcript: bool
@@ -70,7 +81,7 @@ class OfficerApi:
 
     async def situation(self) -> Situation:
         found = await self._call("GET", "/call")
-        step, face = found["step"], found["face"]
+        step, face, declaration = found["step"], found["face"], found["declaration"]
         return Situation(
             language=found["language"],
             platform=found["platform"],
@@ -78,6 +89,8 @@ class OfficerApi:
             step=Step(step["type"], step["instruction"], step["problem"], step["attempts_left"]) if step else None,
             steps_left=found["steps_left"],
             face=Showing(face["number"], datetime.fromisoformat(face["ends_at"])) if face else None,
+            declaration=Sentence(declaration["id"], declaration["text"]) if declaration else None,
+            speech_first=found["speech_first"],
             recorded=found["recorded"],
             transcript=found["transcript"],
         )

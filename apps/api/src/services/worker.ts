@@ -1,11 +1,14 @@
+import type { EngineOutcome } from "../adapters/engines.js";
 import { asPlatform, cipherFor, forTenant, type App } from "../core/app.js";
 import { newToken, uuid } from "../core/crypto.js";
 import { OUTBOUND, signRequest } from "../core/signing.js";
-import { isDone, OPEN_STATUSES, USER_STATUSES } from "../domain/workflow.js";
+import { HANDED_OVER, isDone, OPEN_STATUSES, USER_STATUSES } from "../domain/workflow.js";
 import { renderMail, type MailKind } from "../email/render.js";
-import type { Tenant } from "../gen/client.js";
+import type { Evidence, Tenant } from "../gen/client.js";
 import { closeAccess, lockCase, scheduleDeletion, transition } from "./cases.js";
+import { checkDeclaration, declarationNotChecked, forgetDeclaration } from "./declarations.js";
 import { readObject } from "./evidence.js";
+import { recordResult } from "./journey.js";
 import { queueNotification } from "./notifications.js";
 import { audit, ENGINE } from "./records.js";
 
@@ -18,18 +21,22 @@ const JOB_DELAYS = [10 * SECOND, MINUTE, 5 * MINUTE, 30 * MINUTE];
 const MAIL_DELAYS = [MINUTE, 5 * MINUTE, 30 * MINUTE, 2 * HOUR, 6 * HOUR];
 /** How long a claimed row is left alone. If the worker dies, another one picks it up after this. */
 const LEASE = 2 * MINUTE;
+/** The user is waiting for this one, so it gives up soon and a person listens instead. */
+const DECLARATION_DELAYS = [5 * SECOND, 20 * SECOND];
+/** Listening to half a minute can take longer than that on a small server. */
+const DECLARATION_LEASE = 6 * MINUTE;
 
 type Queue = "webhook_deliveries" | "notifications" | "jobs";
 interface Claimed { id: string; tenant_id: string; attempts: number }
 
 /** Takes due rows. Two workers can run at once: a row being taken is skipped by the other. */
-async function claim(app: App, table: Queue, limit = 20): Promise<Claimed[]> {
+async function claim(app: App, table: Queue, limit = 20, kind: string | null = null, leaseMs = LEASE): Promise<Claimed[]> {
   const now = app.now();
-  const lease = new Date(now.getTime() + LEASE);
+  const lease = new Date(now.getTime() + leaseMs);
   return asPlatform(app, (tx) => tx.$queryRawUnsafe<Claimed[]>(
     `update ${table} set attempts = attempts + 1, next_attempt_at = $1 where id in (
-       select id from ${table} where status = 'QUEUED' and next_attempt_at <= $2 order by next_attempt_at limit $3 for update skip locked
-     ) returning id, tenant_id, attempts`, lease, now, limit));
+       select id from ${table} where status = 'QUEUED' and next_attempt_at <= $2 ${kind ? "and kind = $4" : ""} order by next_attempt_at limit $3 for update skip locked
+     ) returning id, tenant_id, attempts`, lease, now, limit, ...(kind ? [kind] : [])));
 }
 
 const tenantOf = (app: App, id: string): Promise<Tenant> => asPlatform(app, (tx) => tx.tenant.findUniqueOrThrow({ where: { id } }));
@@ -117,7 +124,7 @@ export async function sendNotifications(app: App): Promise<number> {
 
 /** The checks that follow a submission. Whatever they say, the case ends up with a person. */
 export async function processCases(app: App): Promise<number> {
-  const rows = await claim(app, "jobs", 5);
+  const rows = await claim(app, "jobs", 5, "PROCESS_CASE");
   for (const row of rows) {
     const tenant = await tenantOf(app, row.tenant_id);
     try {
@@ -141,6 +148,47 @@ export async function processCases(app: App): Promise<number> {
   return rows.length;
 }
 
+/** Looks at and listens to the spoken declarations. One at a time: each one keeps the engine busy. */
+export async function checkDeclarations(app: App): Promise<number> {
+  const rows = await claim(app, "jobs", 1, "CHECK_DECLARATION", DECLARATION_LEASE);
+  for (const row of rows) {
+    const tenant = await tenantOf(app, row.tenant_id);
+    const { caseId } = await forTenant(app, tenant.id, (tx) => tx.job.findUniqueOrThrow({ where: { id: row.id } }));
+    let data: { status?: "SUCCEEDED" | "DEAD"; lastError: string | null; nextAttemptAt?: Date } = { status: "SUCCEEDED", lastError: null };
+    try {
+      await checkDeclaration(app, tenant, caseId);
+    } catch (err) {
+      const next = retryAt(app, DECLARATION_DELAYS, row.attempts);
+      app.log.error({ job: row.id, attempts: row.attempts, error: reason(err) }, next ? "declaration not checked, will retry" : "declaration goes to a person");
+      if (!next) await declarationNotChecked(app, tenant, caseId);
+      data = next ? { nextAttemptAt: next, lastError: reason(err) } : { status: "DEAD", lastError: reason(err) };
+    }
+    await forTenant(app, tenant.id, (tx) => tx.job.update({ where: { id: row.id }, data }));
+  }
+  return rows.length;
+}
+
+interface Match { subject: string; evidenceIds: string[]; outcome: EngineOutcome }
+/**
+ * The face photo with the document, and with the first movement: the one who moved must be the one in the photo.
+ * Null when a picture is missing. Not even two good answers approve a case; they only save the reviewer a doubt.
+ */
+async function matchFaces(app: App, tenant: Tenant, evidence: Evidence[]): Promise<Match[] | null> {
+  const [front, selfie, moved] = ["DOCUMENT_FRONT", "SELFIE", "LIVENESS_1"].map((kind) => evidence.find((e) => e.kind === kind));
+  if (!front || !selfie) return null;
+  const photo = await readObject(app, tenant, selfie);
+  const out: Match[] = [{ subject: "DOCUMENT:SELFIE", evidenceIds: [front.id, selfie.id], outcome: await app.engines.faces.compare(await readObject(app, tenant, front), photo, false) }];
+  if (moved) out.push({ subject: "SELFIE:MOVEMENT", evidenceIds: [selfie.id, moved.id], outcome: await app.engines.faces.compare(photo, await readObject(app, tenant, moved), true) });
+  return out;
+}
+function matchCode(matches: Match[] | null, moved: boolean): string | null {
+  if (!matches) return "EVIDENCE_MISSING";
+  const verdicts = matches.map((m) => m.outcome.verdict);
+  if (verdicts.includes("FAIL")) return "DIFFERENT_PERSON";
+  if (verdicts.every((v) => v === "PASS")) return moved && matches.length < 2 ? "EVIDENCE_MISSING" : null;
+  return verdicts.includes("INCONCLUSIVE") ? "INCONCLUSIVE" : "NOT_CONFIGURED";
+}
+
 async function processCase(app: App, tenant: Tenant, jobId: string): Promise<void> {
   const start = await forTenant(app, tenant.id, async (tx) => {
     const job = await tx.job.findUniqueOrThrow({ where: { id: jobId } });
@@ -154,18 +202,19 @@ async function processCase(app: App, tenant: Tenant, jobId: string): Promise<voi
     return;
   }
 
-  const files = new Map<string, Buffer>();
-  for (const e of start.evidence) files.set(e.kind, await readObject(app, tenant, e));
+  for (const e of start.evidence) await readObject(app, tenant, e);
   const face = start.c.steps.find((s) => s.type === "FACE_MATCHING");
-  const [front, selfie] = [files.get("DOCUMENT_FRONT"), files.get("SELFIE")];
-  const match = face && !isDone(face.status) && front && selfie ? await app.faceMatch.evaluate([front, selfie]) : null;
+  const matches = face && !isDone(face.status) ? await matchFaces(app, tenant, start.evidence) : null;
+  // Someone who chose a person instead of the movements has none to compare.
+  const movements = start.c.steps.find((s) => s.type === "ACTIVE_LIVENESS");
+  const moved = movements !== undefined && !HANDED_OVER.includes(movements.code ?? "");
 
   await forTenant(app, tenant.id, async (tx) => {
     const c = await lockCase(tx, start.c.id);
     if (c.status !== "PROCESSING") return;
     if (face && !isDone(face.status)) {
-      if (match) await tx.engineResult.create({ data: { id: uuid(), tenantId: tenant.id, caseId: c.id, stepType: "FACE_MATCHING", ...match, createdAt: app.now() } });
-      const code = match ? (match.verdict === "PASS" ? null : match.verdict) : "EVIDENCE_MISSING";
+      for (const m of matches ?? []) await recordResult(app, tx, tenant.id, c.id, "FACE_MATCHING", m.subject, m.evidenceIds, m.outcome);
+      const code = matchCode(matches, moved);
       await tx.step.update({ where: { id: face.id }, data: { status: code ? "NEEDS_REVIEW" : "PASSED", code } });
     }
     // Every file was read back, decrypted and matched with its hash above; a mismatch would have failed the job.
@@ -217,6 +266,7 @@ export async function deleteExpiredEvidence(app: App): Promise<number> {
     await app.storage.delete(e.objectKey);
     await forTenant(app, e.tenantId, async (tx) => {
       await tx.evidence.update({ where: { id: e.id }, data: { deletedAt: app.now() } });
+      if (e.kind === "DECLARATION") await forgetDeclaration(tx, e.id);
       await audit(app, tx, { tenantId: e.tenantId, actor: ENGINE, action: "evidence.delete", targetType: "evidence", targetId: e.id, caseId: e.caseId, data: { kind: e.kind } });
     });
   }

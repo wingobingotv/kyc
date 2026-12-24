@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import { Prisma, type PrismaClient, type Tenant } from "../gen/client.js";
 import type { Config } from "./config.js";
 import { TenantCipher } from "./crypto.js";
-import type { BiometricEngine } from "../adapters/engines.js";
+import type { Engines, SpeechToText } from "../adapters/engines.js";
 import type { Mailer } from "../adapters/mailer.js";
 import type { CallRooms } from "../adapters/rooms.js";
 import type { ObjectStorage } from "../adapters/storage.js";
@@ -20,8 +20,9 @@ export interface App {
   webhooks: WebhookSender;
   /** Null when no media server is configured: then nobody is offered a call. */
   rooms: CallRooms | null;
-  faceMatch: BiometricEngine;
-  passiveLiveness: BiometricEngine;
+  engines: Engines;
+  /** Null where a service is not set up. The platform's settings say which one listens to declarations. */
+  speech: { own: SpeechToText | null; elevenLabs: ((keepNothing: boolean) => SpeechToText) | null };
   log: Logger;
   now: () => Date;
 }

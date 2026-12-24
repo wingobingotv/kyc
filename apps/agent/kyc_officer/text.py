@@ -16,6 +16,7 @@ class Lines:
     finished: str
     time_up: str
     goodbye: str
+    declaration: str
 
 
 LINES: dict[str, Lines] = {
@@ -26,6 +27,7 @@ LINES: dict[str, Lines] = {
         finished="کار شما تموم شد، ممنون از همراهی‌تون. مدارکتون رو یه همکار بررسی می‌کنه و نتیجه رو {platform} بهتون خبر می‌ده. روزتون بخیر.",
         time_up="وقت این تماس تموم شد. می‌تونید همین مرحله رو روی صفحه ادامه بدید، یا اگه لازم بود دوباره تماس بگیرید. روزتون بخیر.",
         goodbye="باشه، تماس رو قطع می‌کنم. می‌تونید هر وقت خواستید از همین مرحله ادامه بدید. روزتون بخیر.",
+        declaration="جمله‌ای که باید بخونید اینه: {text} هر وقت آماده بودید، شروع ضبط رو بزنید و از روی صفحه بخونید.",
     ),
     "ar": Lines(
         opening="مرحباً بك. أنا المساعد الذكي لدى {platform}، ولست شخصاً حقيقياً، {recording}. أنا هنا لمساعدتك في خطوات التحقق من الهوية على الشاشة. من فضلك لا تقرأ لي أرقام وثائقك، بل اكتبها على الشاشة فقط.",
@@ -34,6 +36,7 @@ LINES: dict[str, Lines] = {
         finished="لقد أكملت جميع الخطوات، شكراً لك. سيراجع أحد الموظفين مستنداتك، وستصلك النتيجة من {platform}. مع السلامة.",
         time_up="انتهى وقت هذه المكالمة. يمكنك متابعة الخطوة نفسها على الشاشة، أو الاتصال مرة أخرى عند الحاجة. مع السلامة.",
         goodbye="حسناً، سأنهي المكالمة. يمكنك المتابعة من الخطوة نفسها متى شئت. مع السلامة.",
+        declaration="هذه هي الجملة التي ستقرؤها: {text} عندما تكون مستعداً، ابدأ التسجيل واقرأها من الشاشة.",
     ),
     "en": Lines(
         opening="Hello. I'm the AI assistant of {platform}. I'm not a real person, and this call is {recording}. I'm here to help you with the identity steps on your screen. Please don't read me any numbers from your documents. Type them on the screen instead.",
@@ -42,6 +45,7 @@ LINES: dict[str, Lines] = {
         finished="That was the last step. Thank you. A member of staff will review your documents, and {platform} will tell you the result. Goodbye.",
         time_up="The time for this call is up. You can carry on with the same step on the screen, or call again if you need to. Goodbye.",
         goodbye="All right, I'll end the call. You can carry on from the same step whenever you like. Goodbye.",
+        declaration="This is the sentence to read out: {text} When you are ready, start the recording and read it from the screen.",
     ),
     "fr": Lines(
         opening="Bonjour. Je suis l'assistant IA de {platform}. Je ne suis pas une vraie personne, et cet appel {recording}. Je suis là pour vous aider dans les étapes de vérification d'identité à l'écran. Merci de ne pas me lire les numéros de vos documents : saisissez-les uniquement à l'écran.",
@@ -50,6 +54,7 @@ LINES: dict[str, Lines] = {
         finished="C'était la dernière étape, merci. Un membre de l'équipe va examiner vos documents, et {platform} vous communiquera le résultat. Au revoir.",
         time_up="Le temps prévu pour cet appel est écoulé. Vous pouvez poursuivre la même étape à l'écran, ou rappeler si besoin. Au revoir.",
         goodbye="Très bien, je mets fin à l'appel. Vous pourrez reprendre à la même étape quand vous le souhaitez. Au revoir.",
+        declaration="Voici la phrase à lire : {text} Quand vous êtes prêt, lancez l'enregistrement et lisez-la à l'écran.",
     ),
 }
 
@@ -81,8 +86,8 @@ def for_model(chat: llm.ChatContext) -> llm.ChatContext:
     """The conversation as the language model may see it. The original is left alone."""
     items: list[llm.ChatItem] = []
     for item in chat.items:
-        if isinstance(item, llm.ChatMessage) and item.role == "user":
-            # Joined first: a number may have been cut in two by a pause.
+        if isinstance(item, llm.ChatMessage) and item.role in ("user", "assistant"):
+            # Joined first: a number may have been cut in two by a pause. The officer's own words can hold the code of the declaration.
             item = item.model_copy(update={"content": [without_numbers(" ".join(c for c in item.content if isinstance(c, str)))]})
         items.append(item)
     return llm.ChatContext(items)

@@ -1,0 +1,45 @@
+[project]
+name = "kyc-engine"
+version = "1.0.0"
+requires-python = ">=3.13,<3.14"
+# Exact versions of everything, with checksums, are in requirements.lock. To renew it:
+#   uv pip compile pyproject.toml --universal --generate-hashes -o requirements.lock
+# The model files have their own list, with checksums and licences: kyc_engine/models.py.
+dependencies = [
+  "av==19.1.0",
+  "faster-whisper==1.2.1",
+  "mediapipe==1.5.0",
+  "numpy==2.5.5",
+  "onnxruntime==1.32.0",
+  "opencv-python-headless==5.1.0.95",
+  "pillow==13.0.0",
+  # Needed by rapidocr for Arabic script, but not in its own list.
+  "python-bidi==0.6.12",
+  "rapidocr==3.10.1",
+  "starlette==1.11.2",
+  "uvicorn==0.58.0",
+]
+
+[dependency-groups]
+dev = ["pytest==9.2.0", "httpx2==2.18.2", "ruff==0.17.8", "mypy==2.5.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 240
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF"]
+# Persian and Arabic letters are meant, and sentences stay on one line.
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105"]
+
+[tool.mypy]
+strict = true
+packages = ["kyc_engine"]
+
+# These come without types.
+[[tool.mypy.overrides]]
+module = ["mediapipe.*", "rapidocr.*", "faster_whisper.*", "onnxruntime.*"]
+ignore_missing_imports = true

@@ -7,6 +7,7 @@ An independent identity check that any platform can use through a signed API. A 
 | `apps/api` | API, background worker and command line |
 | `apps/web` | The user's site, `kyc.wingobingo.tv` |
 | `apps/admin` | The reviewers' site, `admin.kyc.wingobingo.tv` |
+| `apps/engine` | Reads documents, compares faces and listens to declarations, on our own server (Python). Optional |
 | `apps/agent` | The AI officer for voice and video calls (Python). Optional |
 | `apps/platform-simulator` | A pretend platform for tests, and an example of how to call us |
 | `packages/ui` | Shared parts of both sites: languages, theme, controls |
@@ -15,6 +16,7 @@ An independent identity check that any platform can use through a signed API. A 
 | `docs/phase-2.md` | The same for Phase 2, the voice calls |
 | `docs/phase-3.md` | The same for Phase 3, the video calls |
 | `docs/phase-4.md` | The same for Phase 4, the recordings |
+| `docs/phase-5.md` | The same for Phase 5, documents, faces and declarations |
 | `docs/phase-0/` | Research, architecture, threat model and roadmap, as approved |
 
 ## Checks
@@ -27,16 +29,17 @@ npm run check     # generates the database client, then types, ESLint and tests
 npm run build
 ```
 
-The officer has its own checks, with Python 3.13 and [uv](https://docs.astral.sh/uv/). They need no key and no server:
+The officer and the engine have their own checks, with Python 3.13 and [uv](https://docs.astral.sh/uv/). They need no key and no server. Run them in `apps/agent` and in `apps/engine`:
 
 ```bash
-cd apps/agent
 uv run --group dev pytest && uv run --group dev ruff check . && uv run --group dev mypy
 ```
 
+The engine's tests with the real models need them in a folder (3.4 GB): `uv run python -m kyc_engine.models DIR`, then `ENGINE_MODELS=DIR uv run --group dev pytest`. Without it those tests are skipped.
+
 ## First installation
 
-The server needs Docker with Compose, nginx and certbot. Do the steps in this order.
+The server needs Docker with Compose, nginx and certbot, and for the engine 4 processors, 6 GB of free memory and 15 GB of free disk. Do the steps in this order.
 
 1. **DNS.** Point `kyc`, `api.kyc` and `admin.kyc` (and `simulator.kyc` for the trial) at the server. If they go through Cloudflare's proxy, read the note at the top of `infra/nginx/kyc.conf` first.
 
@@ -51,7 +54,7 @@ The server needs Docker with Compose, nginx and certbot. Do the steps in this or
    docker compose up -d --build
    docker compose ps -a
    ```
-   Expected: `setup` is `Exited (0)`, everything else is `healthy` after about a minute. If `setup` has another exit code, stop and read `docker compose logs setup`.
+   Expected: `setup` is `Exited (0)`, everything else is `healthy` after about a minute. The first build fetches 3.4 GB of models, so it takes a while. If `setup` has another exit code, stop and read `docker compose logs setup`.
 
 4. **nginx and certificates.**
    ```bash
@@ -94,6 +97,80 @@ Do this before real users exist. The test platform has no login of its own, so n
    3. On a computer, open `https://admin.kyc.wingobingo.tv`, sign in, open the case, press **Open the current files**, then **Approve**.
    4. Reload the test platform. The status is `APPROVED`, withdrawal is `allowed`, and `verification.approved` is in the list of events.
 5. **Remove it before real users come:** `docker compose --profile simulator rm -sf simulator`, `docker compose exec api node dist/cli.js key:revoke --key-id simulator-1`, and delete its nginx file.
+
+## Checking documents, faces and declarations
+
+The engine reads the document, checks the movements, compares the faces and compares the spoken declaration with its text. It only prepares: **a person decides every case**. Without it everything still works, and people check all of it themselves.
+
+A new `.env` has it switched on already; then go to step 3.
+
+1. **Look first.** An `.env` from before Phase 5 does not have it.
+   ```bash
+   grep -E '^(COMPOSE_PROFILES|ENGINE_TOKEN)=' .env | cut -c1-40; nproc; free -g | head -2; df -h /var/lib/docker
+   ```
+   The engine needs 4 processors, 6 GB of free memory and 15 GB of free disk. With less, stop here.
+
+2. **Settings.** If no line `ENGINE_TOKEN=` was printed:
+   ```bash
+   echo "ENGINE_TOKEN=$(openssl rand -hex 24)" >> .env
+   ```
+   Then open `.env` and add `engine` to `COMPOSE_PROFILES`, for example `COMPOSE_PROFILES=engine,calls,recording`. If there is no such line, add `COMPOSE_PROFILES=engine`. Both are needed: with the token alone, every check fails first and then goes to a person.
+
+3. **Start.**
+   ```bash
+   docker compose up -d --build
+   docker compose ps engine
+   ```
+   Expected: `engine` is `healthy` within two minutes. If the build says `is not the file that was tested`, a model was changed where it is published: stop and report it. If it is not healthy, read `docker compose logs engine`.
+
+4. **An account for the settings.** Only a platform administrator can change them:
+   ```bash
+   docker compose exec api node dist/cli.js admin:create --slug simulator --email admin@example.com --name "Your name" --role TENANT_ADMIN
+   ```
+   On the reviewers' site it sees the page **Declaration and speech**. There: whether the declaration is required, for the platform and for each workflow; the longest recording; the sentence in four languages; who turns speech into text. For a single case, a senior reviewer or an administrator uses **Require the declaration** or **Drop the declaration** in the case.
+
+5. **Try it,** with your own document, on a phone. On the test platform enter a *new* user id, press **Require verification**, then **Log in**.
+   1. Photograph the document. The photo is taken by itself when the picture is good. Under **Check your details** the fields are filled in. Compare them.
+   2. Do the three movements. Then once do the wrong one: the page must say that it was not seen.
+   3. Take the photo of your face.
+   4. Read the sentence aloud. Then try once with a wrong code: the page must ask for a new one.
+   5. In a second case, take a photo of another person's document, or let another person do the face steps. It must arrive at the reviewer with a warning.
+   6. In a third case press **I cannot or do not want to do this**. The case must go on and reach a reviewer.
+   7. As a reviewer, open the cases. **Automatic checks** shows each result with its number, and **Declaration on video** shows the sentence beside what was heard. Play the video under **Files**.
+   8. Stop the engine with `docker compose stop engine` and do one more case. It must reach the reviewer, and nobody may be rejected. Then `docker compose start engine`.
+
+| What happens | Where to look |
+|---|---|
+| **Not checked automatically** at every step | `ENGINE_TOKEN` in `.env`, then `docker compose up -d` |
+| **Our check failed technically** | `docker compose ps engine` and `docker compose logs engine` |
+| `engine` restarts | Often too little memory: `docker inspect kyc-engine-1 --format '{{.State.OOMKilled}}'` |
+| The declaration is checked for longer than a minute | Too few processors. Measured on a desktop: about half the length of the speech, plus some seconds for the picture |
+
+**Off again:** empty `ENGINE_TOKEN`, take `engine` out of `COMPOSE_PROFILES`, then `docker compose --profile engine rm -sf engine && docker compose up -d`.
+
+### Who listens to the declaration
+
+At first our own server does, and no outside company hears the name or the code. A platform administrator can choose ElevenLabs instead. Before that:
+
+1. Have the written permission for exactly this use. Check in the contract how long speech is kept, where it is processed, and whether the law of the users' countries allows it.
+2. Set `ELEVEN_API_KEY` in `.env`, then `docker compose up -d`.
+3. On the page **Declaration and speech** choose ElevenLabs, and write down where the permission is filed. Without that it cannot be saved.
+
+**Ask ElevenLabs to keep nothing** works only with an enterprise contract. Without one ElevenLabs refuses, and people check the declarations. Users are told before they agree. For someone who saw the earlier text, our own server keeps listening.
+
+### Error rates
+
+Measure them on your own data before real users come, and again whenever the engine changes. Use only pictures of people who agreed in writing to this test, and delete them afterwards.
+
+```
+pictures/people/NAME/*.jpg   two or more of each person, one of them the document
+pictures/real/*.jpg          taken live
+pictures/fake/*.jpg          photographed prints, screens and masks
+```
+```bash
+docker run --rm --network none -v "$PWD/pictures:/pictures:ro" kyc-engine python -m kyc_engine.measure /pictures
+```
+It prints how often strangers were taken for one person, how often one person was taken for two, how many cases go to a reviewer, and how many fakes gave no warning, each with the highest rate that would still fit so few pictures. The limits are in `apps/engine/kyc_engine/people.py`. Whoever changes one also changes `THRESHOLDS`: every result carries that name.
 
 ## Voice calls
 
@@ -165,7 +242,7 @@ You need a key for Azure Speech (resource type *Speech service*; the region is t
 | The same after 15 seconds | `docker compose logs officer` |
 | Connected, but no sound | The firewall (step 2) or `LIVEKIT_NODE_IP` |
 
-**Off again:** `tenant:calls --slug … --modes guided` for one platform, at once. For everything: empty `LIVEKIT_PUBLIC_URL` and `COMPOSE_PROFILES`, then `docker compose --profile calls rm -sf rtc officer && docker compose up -d`.
+**Off again:** `tenant:calls --slug … --modes guided` for one platform, at once. For everything: empty `LIVEKIT_PUBLIC_URL`, take `calls` out of `COMPOSE_PROFILES`, then `docker compose --profile calls rm -sf rtc officer && docker compose up -d`.
 
 **Voices** are in `apps/agent/kyc_officer/voices.toml`, one for each language and provider.
 
@@ -240,9 +317,9 @@ Optional. Voice calls must work first. A call is recorded only when the platform
    ```bash
    grep -E '^(COMPOSE_PROFILES|CALL_RECORDING)=' .env; nproc; free -g | head -2
    ```
-   In `.env`, change the line `COMPOSE_PROFILES=calls` to the first line below, and change or add the second. Both are needed: with only one of them recordings fail, or the media server does not start.
+   In `.env`, add `recording` to `COMPOSE_PROFILES` as in the first line below, and change or add the second. Both are needed: with only one of them recordings fail, or the media server does not start.
    ```
-   COMPOSE_PROFILES=calls,recording
+   COMPOSE_PROFILES=engine,calls,recording
    CALL_RECORDING=on
    ```
 
@@ -290,7 +367,7 @@ Optional. Voice calls must work first. A call is recorded only when the platform
 
 A platform can leave out a single case with `record_calls: false`.
 
-**Off again:** `tenant:recording --slug … --mode off` for one platform, at once. For everything: `COMPOSE_PROFILES=calls` and an empty `CALL_RECORDING` in `.env`. First wait until no case says **Being saved**, then:
+**Off again:** `tenant:recording --slug … --mode off` for one platform, at once. For everything: take `recording` out of `COMPOSE_PROFILES` and empty `CALL_RECORDING` in `.env`. First wait until no case says **Being saved**, then:
 ```bash
 docker compose --profile recording rm -sf egress redis recordings-folder && docker compose up -d
 ```
@@ -313,5 +390,5 @@ The platform makes an Ed25519 key pair and keeps the private half. We register t
   ```
   Try this once on a spare machine. A backup nobody has restored is only a hope.
 - **Never** `docker compose down -v`: it deletes the database and all files.
-- **Logs:** `docker compose logs -f api worker officer`. They hold request numbers and routes, never names, addresses or tokens.
+- **Logs:** `docker compose logs -f api worker engine officer`. They hold request numbers and routes, never names, addresses or tokens.
 - **Webhooks that failed:** the reviewers' site, page *Webhooks*, button *Send again*.

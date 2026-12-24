@@ -5,10 +5,12 @@ import { Button, buttonClass } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
 import type { StepProps, Verification } from "@/types";
 import { CallBar } from "./CallBar";
+import { DeclarationStep } from "./DeclarationStep";
 import { DetailsStep } from "./DetailsStep";
 import { DeviceStep } from "./DeviceStep";
 import { DocumentStep } from "./DocumentStep";
 import { Help } from "./Help";
+import { MovementStep } from "./MovementStep";
 import { PhotoStep } from "./PhotoStep";
 import { Frame, Screen } from "./Screen";
 import { useCall } from "./useCall";
@@ -21,8 +23,12 @@ const STEPS: Record<string, ComponentType<StepProps>> = {
   DOCUMENT_FRONT: PhotoStep,
   DOCUMENT_BACK: PhotoStep,
   DOCUMENT_ANALYSIS: DetailsStep,
+  ACTIVE_LIVENESS: MovementStep,
   PASSIVE_LIVENESS: PhotoStep,
+  VIDEO_DECLARATION: DeclarationStep,
 };
+/** The user's own camera is on in these. */
+const FILMING: unknown[] = [PhotoStep, MovementStep, DeclarationStep];
 /** Only the platform's name and sign-in page, so that an ended session can still say where to go. */
 const KEEP = "kyc_platform";
 const FINAL = ["APPROVED", "REJECTED"];
@@ -49,12 +55,12 @@ export function Journey(): ReactNode {
   useEffect(() => { if (outdated) void refresh(); }, [outdated, refresh]);
 
   // While others are at work the page keeps itself up to date.
-  const waiting = view !== null && !view.current_step && !FINAL.includes(view.status);
+  const every = view?.current_step?.checking ? 3000 : view !== null && !view.current_step && !FINAL.includes(view.status) ? 20_000 : null;
   useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 20_000);
+    if (!every) return;
+    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, every);
     return () => clearInterval(timer);
-  }, [waiting, refresh]);
+  }, [every, refresh]);
 
   if (failure?.status === 401) return <Expired />;
   if (!view) {
@@ -67,8 +73,8 @@ export function Journey(): ReactNode {
   if (step && Step) {
     return (
       <Frame platform={platform.name} progress={{ done: view.steps.filter((s) => s.done).length, total: view.steps.length }} side={<StepList view={view} current={step.id} />}>
-        <CallBar call={call} offered={view.call_available} video={view.call_video} recording={view.call_recording} camera={Step === PhotoStep} />
-        <Step key={step.id} view={view} step={step} next={refresh} />
+        <CallBar call={call} offered={view.call_available} video={view.call_video} recording={view.call_recording} camera={FILMING.includes(Step)} />
+        <Step key={step.id} view={view} step={step} next={refresh} call={call} />
         <Help platform={platform} />
       </Frame>
     );

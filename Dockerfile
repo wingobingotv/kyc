@@ -1,4 +1,4 @@
-# One file, one image per service: `--target api | web | admin | officer | simulator`.
+# One file, one image per service: `--target api | web | admin | engine | officer | simulator`.
 FROM node:24-bookworm-slim AS base
 # openssl: Prisma's migration engine. ca-certificates: webhooks and mail.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -53,6 +53,25 @@ COPY --from=build-admin --chown=node /app/apps/admin/.next/standalone ./
 COPY --from=build-admin --chown=node /app/apps/admin/.next/static ./apps/admin/.next/static
 USER node
 CMD ["node", "apps/admin/server.js"]
+
+# ---- Documents, faces and speech (Python)
+# The models are 3.4 GB. They are fetched again only when their list changes. Each file must have the checksum of the one that was tested.
+FROM python:3.13-slim-bookworm AS engine-models
+WORKDIR /app
+COPY apps/engine/kyc_engine/__init__.py apps/engine/kyc_engine/models.py ./kyc_engine/
+RUN python -m kyc_engine.models /models
+
+FROM python:3.13-slim-bookworm AS engine
+# What OpenCV and MediaPipe load, also without a screen.
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libegl1 libgles2 && rm -rf /var/lib/apt/lists/*
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp HF_HUB_OFFLINE=1
+WORKDIR /app
+COPY apps/engine/requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+COPY --from=engine-models /models /models
+COPY apps/engine/kyc_engine ./kyc_engine
+USER nobody
+CMD ["uvicorn", "--factory", "kyc_engine.app:from_environment", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
 
 # ---- The AI officer for voice calls (Python)
 FROM python:3.13-slim-bookworm AS officer

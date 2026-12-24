@@ -5,6 +5,7 @@ import { currentUserStep, isDone } from "../domain/workflow.js";
 import type { Call, Recording, Session, Tenant } from "../gen/client.js";
 import { callSettings, definitionOf, loadCase, lockCase } from "./cases.js";
 import { callAvailable, CONSENT_VERSION, requestSupport, videoOffer, type UserContext } from "./journey.js";
+import { sentenceToRead, speechSettings } from "./declarations.js";
 import { followRecorders, recordingOffer, recordingSettings, startRecorder } from "./recordings.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
 
@@ -180,13 +181,16 @@ interface Situation {
   open: boolean;
   step: { type: string; instruction: string; problem: string | null; attempts_left: number } | null;
   steps_left: number;
+  declaration: { id: string; text: string } | null;
 }
 /** No name, number, picture, score or reason for a review: the language model cannot repeat what it never had. */
-async function situation(tx: Tx, caseId: string): Promise<Situation> {
-  const c = await loadCase(tx, caseId);
+async function situation(app: App, tx: Tx, tenant: Tenant, call: Call): Promise<Situation> {
+  const c = await loadCase(tx, call.caseId);
   const step = c.status === "IN_PROGRESS" ? currentUserStep(c.steps) : undefined;
   return {
     open: Boolean(step),
+    // Read out word for word. It never goes through the language model, which could change what someone declares.
+    declaration: step?.type === "VIDEO_DECLARATION" ? await sentenceToRead(app, tx, tenant, call.sessionId, step.id) : null,
     step: step ? { type: step.type, ...guide(step.type, step.code), attempts_left: Math.max(0, step.maxAttempts - step.attempts) } : null,
     steps_left: step ? c.steps.filter((s) => !isDone(s.status) && !["FACE_MATCHING", "EVIDENCE_VALIDATION"].includes(s.type)).length : 0,
   };
@@ -194,10 +198,10 @@ async function situation(tx: Tx, caseId: string): Promise<Situation> {
 
 /** Asked every second or two during a call. The screen is the user's, so this is how the officer sees what happened there. */
 export async function officerView(app: App, { call, tenant }: OfficerContext): Promise<object> {
-  const { now, settings } = await forTenant(app, tenant.id, async (tx) => ({ now: await situation(tx, call.caseId), settings: await callSettings(tx, tenant.id) }));
+  const { now, settings, speech } = await forTenant(app, tenant.id, async (tx) => ({ now: await situation(app, tx, tenant, call), speech: await speechSettings(tx, tenant.id), settings: await callSettings(tx, tenant.id) }));
   const face = call.faceSince ? { number: call.faceNumber, ends_at: new Date(call.faceSince.getTime() + (settings.videoMinutes * 60 - call.faceSeconds) * 1000).toISOString() } : null;
   const recording = await recordingOf(app, call);
-  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face };
+  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), speech_first: speech.callsFirst, recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face };
 }
 
 export async function officerJoined(app: App, { call, tenant }: OfficerContext): Promise<void> {
@@ -219,8 +223,11 @@ export async function useTool(app: App, officer: OfficerContext, input: ToolCall
   const { call, session, tenant } = officer;
   const run = async (): Promise<object> => {
     switch (input.tool) {
-      case "get_current_step":
-        return forTenant(app, tenant.id, (tx) => situation(tx, call.caseId));
+      case "get_current_step": {
+        // This answer goes to the language model. The sentence does not: the officer gets it another way and only reads it out.
+        const { open, step, steps_left } = await forTenant(app, tenant.id, (tx) => situation(app, tx, tenant, call));
+        return { open, step, steps_left };
+      }
       case "explain": {
         const c = await forTenant(app, tenant.id, (tx) => loadCase(tx, call.caseId));
         const recording = await recordingOf(app, call);

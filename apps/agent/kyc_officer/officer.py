@@ -46,6 +46,7 @@ class Officer(Agent):
         self._face = face
         self._enter = enter
         self._leaving = False
+        self._read_out: str | None = None
 
     def line(self, name: Literal["opening", "finished", "time_up", "goodbye"]) -> str:
         lines = LINES[self.language]
@@ -147,7 +148,14 @@ class Officer(Agent):
             if datetime.now(UTC) >= self._ends_at - GOODBYE_TIME:
                 await opening
                 return await self._leave(session, "time_up", "TIME_LIMIT")
-            if now.step != self._seen:
+            if now.declaration and now.declaration.id != self._read_out:
+                self._read_out = now.declaration.id
+                self._seen = now.step
+                await opening
+                session.interrupt()
+                # Word for word: a language model could change what somebody declares.
+                session.say(LINES[self.language].declaration.format(text=now.declaration.text))
+            elif now.step != self._seen:
                 moved_on = self._seen is None or now.step.type != self._seen.type
                 self._seen = now.step
                 await opening

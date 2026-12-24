@@ -7,7 +7,9 @@ import { publicId } from "../core/app.js";
 
 export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const FORMATS: Record<string, string> = { jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
-const FOLDER: Record<string, string> = { SELFIE: "facial-evidence" };
+/** Pictures and videos of the person. They are deleted sooner than the documents. */
+export const PERSON_KINDS = ["SELFIE", "LIVENESS_1", "LIVENESS_2", "LIVENESS_3", "DECLARATION"];
+const folderOf = (kind: string): string => kind === "SELFIE" ? "facial-evidence" : kind.startsWith("LIVENESS") ? "liveness" : kind === "DECLARATION" ? "declarations" : "documents";
 
 /**
  * Lowest quality a person could still work with. These are deliberately loose starting
@@ -66,9 +68,21 @@ export interface StoredObject {
 /** Encrypts and stores. Done before the database transaction, which then either claims the object or the caller removes it. */
 export async function storeObject(app: App, tenant: Tenant, caseId: string, kind: string, data: Buffer): Promise<StoredObject> {
   const id = uuid();
-  const objectKey = `tenant/${tenant.id}/cases/${caseId}/${FOLDER[kind] ?? "documents"}/${id}`;
+  const objectKey = `tenant/${tenant.id}/cases/${caseId}/${folderOf(kind)}/${id}`;
   await app.storage.put(objectKey, cipherFor(app, tenant).bytes(data, objectKey));
   return { id, objectKey, sha256: sha256Hex(data), sizeBytes: data.length };
+}
+
+/** Adds a stored file to the case. An earlier one of the same kind stays as history and no longer counts. */
+export async function addEvidence(app: App, tx: Tx, tenant: Tenant, step: { id: string; caseId: string }, kind: string, contentType: string, stored: StoredObject): Promise<void> {
+  await tx.evidence.updateMany({ where: { stepId: step.id, kind, supersededAt: null }, data: { supersededAt: app.now() } });
+  const version = (await tx.evidence.count({ where: { stepId: step.id, kind } })) + 1;
+  await tx.evidence.create({ data: { ...stored, tenantId: tenant.id, caseId: step.caseId, stepId: step.id, kind, contentType, version, createdAt: app.now() } });
+  await audit(app, tx, { tenantId: tenant.id, actor: { type: "user", id: null }, action: "evidence.store", targetType: "evidence", targetId: publicId("evd", stored.id), caseId: step.caseId, data: { kind, sha256: stored.sha256 } });
+}
+/** After a transaction that did not claim the file. */
+export async function dropObject(app: App, stored: StoredObject | null): Promise<void> {
+  if (stored) await app.storage.delete(stored.objectKey).catch(() => app.log.error({ evidence: stored.id }, "orphaned object"));
 }
 
 /** Decrypts and proves that the file is the one that was submitted. */
@@ -79,7 +93,7 @@ export async function readObject(app: App, tenant: Tenant, evidence: Pick<Eviden
 }
 
 export const evidenceView = (e: Evidence): object => ({
-  id: publicId("evd", e.id), kind: e.kind, sha256: e.sha256, version: e.version, superseded: e.supersededAt !== null, deleted: e.deletedAt !== null, created_at: e.createdAt.toISOString(),
+  id: publicId("evd", e.id), kind: e.kind, content_type: e.contentType, sha256: e.sha256, version: e.version, superseded: e.supersededAt !== null, deleted: e.deletedAt !== null, created_at: e.createdAt.toISOString(),
 });
 
 /** A link for one view within a minute. The stated reason and the reviewer are on record before it exists. */

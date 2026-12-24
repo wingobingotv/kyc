@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,7 +14,7 @@ from kyc_officer import officer as module
 from kyc_officer import transcript as transcript_module
 from kyc_officer.api import OfficerApi
 from kyc_officer.officer import Officer
-from kyc_officer.providers import VOICES, ears, mind, settings, voice
+from kyc_officer.providers import VOICES, Settings, _order, ears, mind, settings, voice
 from kyc_officer.text import LINES, for_voice, without_numbers
 from kyc_officer.transcript import Transcript, line
 
@@ -35,6 +36,7 @@ class Kyc:
         self.recorded = False
         self.lines: list[dict[str, Any]] = []
         self.trouble: list[int] = []
+        self.declaration: dict[str, str] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -42,7 +44,7 @@ class Kyc:
         if self.over or request.headers["authorization"] != "Bearer secret":
             return httpx.Response(401, json={"error": {"code": "SESSION_EXPIRED"}})
         if request.url.path == "/v1/officer/call":
-            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "recorded": self.recorded, "transcript": self.recorded})
+            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "declaration": self.declaration, "speech_first": None, "recorded": self.recorded, "transcript": self.recorded})
         if request.url.path == "/v1/officer/face":
             return httpx.Response(200, json={"number": 1, "room": "call_1_face_1", "url": "wss://rtc.test", "officer_token": "officer-ticket", "provider_token": "provider-ticket"})
         body = json.loads(request.content)
@@ -332,3 +334,29 @@ async def test_every_service_can_be_built(order: str, language: str, monkeypatch
     s = settings({**GOOD, "OFFICER_SPEECH": order, "ELEVEN_API_KEY": "k", "OFFICER_LLM": "google,openai", "OPENAI_API_KEY": "k", "OPENAI_BASE_URL": "https://llm.test/v1", "OPENAI_MODEL": "m"})
     for service in (ears(s, language), voice(s, language), mind(s)):
         await service.aclose()
+
+
+async def test_the_declaration_is_read_out_word_for_word_and_once() -> None:
+    kyc = Kyc()
+    model = Model()
+    text = "من، نام و نام خانوادگی‌تان، تأیید می‌کنم که مالک این حساب در WingoBingo هستم. کد تأیید من 4 8 2 9 1 7 است."
+    async with call(kyc, model) as (officer, session):
+        attending = asyncio.create_task(officer.attend(session))
+        await until(lambda: len(said(session)) == 2)
+        kyc.step = {**FRONT, "type": "VIDEO_DECLARATION"}
+        kyc.declaration = {"id": "dcl_1", "text": text}
+        await until(lambda: sum(text in s for s in said(session)) == 1)
+        await asyncio.sleep(0.1)
+        assert sum(text in s for s in said(session)) == 1
+        # Another try has another code.
+        kyc.declaration = {"id": "dcl_2", "text": text.replace("4 8 2 9 1 7", "7 3 5 2 6 1")}
+        await until(lambda: "7 3 5 2 6 1" in said(session)[-1])
+        attending.cancel()
+        await session.run(user_input="باشه")
+    assert "4 8 2 9 1 7" not in "".join(model.shown) and "7 3 5 2 6 1" not in "".join(model.shown)
+
+
+def test_the_platforms_choice_comes_first_among_what_the_server_has() -> None:
+    s = Settings("http://api", ("azure", "elevenlabs"), ("google",), None, {})
+    assert [_order(s, first) for first in (None, "elevenlabs", "azure", "other")] == [["azure", "elevenlabs"], ["elevenlabs", "azure"], ["azure", "elevenlabs"], ["azure", "elevenlabs"]]
+    assert _order(replace(s, speech=("azure",)), "elevenlabs") == ["azure"]

@@ -61,27 +61,33 @@ export const EVENT_FOR_STATUS: Record<CaseStatus, string> = {
   TECHNICAL_ERROR: "verification.technical_error",
 };
 
-/** Steps this build can really carry out. The rest arrive with their phase; asking for one is refused. */
+/** Steps this build can really carry out. Asking for another one is refused. */
 export const STEP_TYPES = [
   "WELCOME", "DEVICE_CHECK", "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS",
-  "PASSIVE_LIVENESS", "FACE_MATCHING", "EVIDENCE_VALIDATION",
+  "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "FACE_MATCHING", "VIDEO_DECLARATION", "EVIDENCE_VALIDATION",
 ] as const;
 export type StepType = (typeof STEP_TYPES)[number];
 
 /** Run by the worker after the user has finished. */
 export const BACKGROUND_STEPS: StepType[] = ["FACE_MATCHING", "EVIDENCE_VALIDATION"];
-export const BIOMETRIC_STEPS: StepType[] = ["PASSIVE_LIVENESS", "FACE_MATCHING"];
+export const BIOMETRIC_STEPS: StepType[] = ["ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "FACE_MATCHING"];
+/** Not everyone can move or speak as asked. For these the user can choose a person instead, and nothing counts against them. */
+export const STEPS_WITH_ALTERNATIVE: StepType[] = ["ACTIVE_LIVENESS", "VIDEO_DECLARATION"];
+/** Codes that say that a person takes care of the step. It is not asked for again. */
+export const HANDED_OVER = ["BIOMETRIC_DECLINED", "HUMAN_ALTERNATIVE"];
 
 /** Repeating the key also makes these results out of date. */
 const INVALIDATES: Partial<Record<StepType, StepType[]>> = {
-  DOCUMENT_SELECTION: ["DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "FACE_MATCHING"],
+  DOCUMENT_SELECTION: ["DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "FACE_MATCHING", "VIDEO_DECLARATION"],
   DOCUMENT_FRONT: ["DOCUMENT_ANALYSIS", "FACE_MATCHING"],
   DOCUMENT_BACK: ["DOCUMENT_ANALYSIS"],
-  PASSIVE_LIVENESS: ["FACE_MATCHING"],
+  ACTIVE_LIVENESS: ["FACE_MATCHING"],
+  // The face in the video was compared with the old photo.
+  PASSIVE_LIVENESS: ["FACE_MATCHING", "VIDEO_DECLARATION"],
 };
 /** What a reviewer may ask the user to repeat. */
 export const REPEATABLE_STEPS: StepType[] = [
-  "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "PASSIVE_LIVENESS",
+  "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "VIDEO_DECLARATION",
 ];
 
 export function stepsToReopen(requested: StepType[]): StepType[] {
@@ -132,7 +138,7 @@ export interface WorkflowDefinition {
 }
 
 export const STANDARD_WORKFLOW: WorkflowDefinition = {
-  steps: STEP_TYPES.map((type) => ({ type, maxAttempts: type.startsWith("DOCUMENT_") || type === "PASSIVE_LIVENESS" ? 5 : 1 })),
+  steps: STEP_TYPES.map((type) => ({ type, maxAttempts: type === "VIDEO_DECLARATION" ? 3 : type.startsWith("DOCUMENT_") || type.endsWith("_LIVENESS") ? 5 : 1 })),
   documents: [
     { type: "NATIONAL_ID", back: true },
     { type: "PASSPORT", back: false },

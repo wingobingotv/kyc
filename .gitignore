@@ -12,3 +12,4 @@ next-env.d.ts
 *.key
 ._*
 .DS_Store
+__pycache__/

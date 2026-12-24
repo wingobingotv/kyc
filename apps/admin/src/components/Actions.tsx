@@ -7,10 +7,12 @@ import type { CaseSummary } from "@/types";
 import { Failure } from "./load";
 import { useMe } from "./Shell";
 
-type Action = "approve" | "reject" | "resubmission" | "cancel" | "extend";
+type Action = "approve" | "reject" | "resubmission" | "declare" | "undeclare" | "cancel" | "extend";
 const WHY = {
   approve: ["DOCUMENTS_CONFIRMED", "ALTERNATIVE_CONFIRMED"],
   reject: ["DOCUMENT_NOT_GENUINE", "IDENTITY_MISMATCH", "UNDER_MINIMUM_AGE", "NOT_OWN_ACCOUNT", "NOT_ENOUGH_EVIDENCE"],
+  declare: ["ADDITIONAL_CHECK", "HIGHER_RISK"],
+  undeclare: ["USER_CANNOT", "CONFIRMED_OTHERWISE"],
   cancel: ["NO_LONGER_REQUIRED", "CREATED_BY_MISTAKE", "USER_REQUEST"],
 };
 /** The user's app explains exactly these reasons in the user's language. */
@@ -19,9 +21,15 @@ const REPEAT: Record<string, string[]> = {
   DOCUMENT_FRONT: ["UNREADABLE", "GLARE", "CROPPED", "WRONG_DOCUMENT"],
   DOCUMENT_BACK: ["UNREADABLE", "GLARE", "CROPPED", "WRONG_DOCUMENT"],
   DOCUMENT_ANALYSIS: ["DETAILS_MISMATCH"],
+  ACTIVE_LIVENESS: ["MOVEMENT_NOT_SEEN", "FACE_NOT_VISIBLE"],
   PASSIVE_LIVENESS: ["FACE_NOT_CLEAR"],
+  VIDEO_DECLARATION: ["NO_PICTURE", "NO_SOUND", "CODE_NOT_HEARD", "FACE_NOT_VISIBLE", "ADDITIONAL_CHECK"],
 };
 const CANCELLABLE = ["REQUIRED", "INVITED", "IN_PROGRESS", "UNDER_REVIEW", "RESUBMISSION_REQUIRED"];
+/** Steps where the user chose a person. Asking again would take that back. */
+const HANDED_OVER = ["BIOMETRIC_DECLINED", "HUMAN_ALTERNATIVE"];
+/** Until then the user is still at it. Later, the declaration is asked for like every other step. */
+const UNFINISHED = ["REQUIRED", "INVITED", "IN_PROGRESS", "RESUBMISSION_REQUIRED"];
 const EXTENDABLE = ["REQUIRED", "INVITED", "IN_PROGRESS", "RESUBMISSION_REQUIRED", "EXPIRED"];
 
 export function Actions({ c, onDone }: { c: CaseSummary; onDone: () => void }): ReactNode {
@@ -29,8 +37,10 @@ export function Actions({ c, onDone }: { c: CaseSummary; onDone: () => void }): 
   const { may } = useMe();
   const [open, setOpen] = useState<Action | null>(null);
   const review = may.decide && c.status === "UNDER_REVIEW";
+  const declaration = may.operate && UNFINISHED.includes(c.status) ? c.steps.find((s) => s.type === "VIDEO_DECLARATION")?.status : undefined;
   const buttons: [Action, boolean, "main" | "plain" | "bad"][] = [
     ["approve", review, "main"], ["resubmission", review, "plain"], ["reject", review, "bad"],
+    ["declare", declaration === "NOT_APPLICABLE", "plain"], ["undeclare", declaration !== undefined && ["PENDING", "ACTIVE", "RETRY"].includes(declaration), "plain"],
     ["extend", may.operate && EXTENDABLE.includes(c.status), "plain"], ["cancel", may.operate && CANCELLABLE.includes(c.status), "plain"],
   ];
   const shown = buttons.filter(([, allowed]) => allowed);
@@ -58,7 +68,7 @@ function ActionDialog({ action, c, onClose }: { action: Action; c: CaseSummary; 
   const [version] = useState(c.case_version);
 
   const byHand = c.steps.filter((s) => s.status === "NEEDS_REVIEW");
-  const repeatable = c.steps.filter((s) => REPEAT[s.type] && s.status !== "NOT_APPLICABLE" && s.code !== "BIOMETRIC_DECLINED");
+  const repeatable = c.steps.filter((s) => REPEAT[s.type] && (s.status !== "NOT_APPLICABLE" || s.type === "VIDEO_DECLARATION") && !HANDED_OVER.includes(s.code ?? ""));
   const chosen = Object.entries(repeat);
   const ready = action === "resubmission" ? chosen.length > 0 && chosen.every(([, reason]) => reason) : action === "extend" ? day !== "" : why !== "";
 
@@ -67,8 +77,8 @@ function ActionDialog({ action, c, onClose }: { action: Action; c: CaseSummary; 
     run(async () => {
       const body = action === "resubmission" ? { steps: chosen.map(([type, reason_code]) => ({ type, reason_code })) }
         : action === "extend" ? { due_at: new Date(`${day}T23:59:59`).toISOString() }
-        : { reason_code: why };
-      await api.post(`/verification-cases/${c.case_id}/${action}`, { expected_version: version, ...body });
+        : { reason_code: why, ...(action === "declare" || action === "undeclare" ? { required: action === "declare" } : {}) };
+      await api.post(`/verification-cases/${c.case_id}/${"required" in body ? "declaration" : action}`, { expected_version: version, ...body });
       onClose();
     });
   };

@@ -28,9 +28,9 @@ async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
     now = await api.situation()
     officer = Officer(api, now, face(config), partial(join, os.environ["LIVEKIT_URL"]))
     session: AgentSession[None] = AgentSession(
-        stt=ears(config, officer.language),
+        stt=ears(config, officer.language, now.speech_first),
         llm=mind(config),
-        tts=voice(config, officer.language),
+        tts=voice(config, officer.language, now.speech_first),
         # "adaptive" interruptions and the turn detector would send speech to LiveKit's cloud.
         turn_handling={"turn_detection": "vad", "endpointing": {"min_delay": 0.6, "max_delay": 3.0}, "interruption": {"mode": "vad", "min_duration": 0.5}},
         user_away_timeout=None,

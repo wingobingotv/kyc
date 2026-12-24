@@ -71,6 +71,15 @@ paths:
       security: [{ signedRequest: [] }, { adminSession: [] }]
       requestBody: { $ref: "#/components/requestBodies/Decision" }
       responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
+  /verification-cases/{caseId}/declaration:
+    post:
+      summary: Switch the spoken declaration on or off for this case
+      description: While the user still has something to do. During a review it is asked for with `resubmission` instead. 422 when the case began with a workflow that has no declaration.
+      security: [{ signedRequest: [] }, { adminSession: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [expected_version, reason_code, required], properties: { expected_version: { type: integer, minimum: 1 }, reason_code: { $ref: "#/components/schemas/Code" }, required: { type: boolean } } } } }
+      responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
   /verification-cases/{caseId}/extend:
     post:
       summary: Set a later deadline. An expired case opens again
@@ -158,7 +167,8 @@ paths:
     get:
       summary: Everything the current screen needs
       security: [{ userSession: [] }]
-      responses: { "200": { description: Case, steps and current step }, default: { $ref: "#/components/responses/Error" } }
+      description: "`reading` holds what was read from the document while the details are being confirmed. `current_step.checking` is true while a declaration is being checked; ask again every few seconds. With `current_step.alternative` the step can be left to a person."
+      responses: { "200": { description: "Case, steps and current step" }, default: { $ref: "#/components/responses/Error" } }
   /me/steps/{stepId}/consents:
     post:
       summary: Privacy (required) and face check (may be declined)
@@ -182,13 +192,42 @@ paths:
       summary: One photo, at most 12 MB, as the request body
       security: [{ userSession: [] }]
       requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary, description: "JPEG, PNG or WebP" } } } }
-      responses: { "200": { description: Kept or to be repeated, content: { application/json: { schema: { type: object, required: [accepted, problem], properties: { accepted: { type: boolean }, problem: { type: [string, "null"], enum: [TOO_SMALL, TOO_DARK, TOO_BRIGHT, BLURRED, null] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+      responses: { "200": { description: Kept or to be repeated, content: { application/json: { schema: { type: object, required: [accepted, problem], properties: { accepted: { type: boolean }, problem: { type: [string, "null"], enum: [TOO_SMALL, TOO_DARK, TOO_BRIGHT, BLURRED, NO_DOCUMENT, CROPPED, TILTED, GLARE, NO_PORTRAIT, FACE_NOT_VISIBLE, MORE_THAN_ONE_FACE, FACE_TOO_FAR, FACE_TURNED, null] } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /me/steps/{stepId}/details:
     post:
       summary: The details as the user reads them on the document. Any script of digits
       security: [{ userSession: [] }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [full_name, date_of_birth, document_number, calendar], properties: { full_name: { type: string, maxLength: 200 }, date_of_birth: { type: string }, document_number: { type: string, maxLength: 64 }, expiry_date: { type: string }, calendar: { type: string, enum: [gregorian, persian] } } } } } }
       responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/challenge:
+    post:
+      summary: The next movement. It is chosen at random now, and has to be filmed and sent within 25 seconds
+      description: Three in a row make a round. Asking again returns the same open movement. When it has expired, that counts as a try and a new round begins. Null when the tries are used up and a person takes over.
+      security: [{ userSession: [] }]
+      responses: { "200": { description: Movement, content: { application/json: { schema: { type: object, required: [challenge], properties: { challenge: { type: [object, "null"], required: [id, action, position, total, expires_at], properties: { id: { type: string }, action: { type: string, enum: [TURN_LEFT, TURN_RIGHT, LOOK_UP, OPEN_MOUTH, SMILE], description: Left and right as the user sees them }, position: { type: integer }, total: { type: integer }, expires_at: { type: string, format: date-time } } } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/movement:
+    post:
+      summary: Ten pictures of the movement on one sheet, five across and two down, as the request body
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary, description: JPEG } } } }
+      responses: { "200": { description: Seen or to be repeated, content: { application/json: { schema: { type: object, required: [accepted, problem, finished], properties: { accepted: { type: boolean }, problem: { type: [string, "null"], enum: [TOO_DARK, TOO_BRIGHT, MOVEMENT_NOT_SEEN, FACE_NOT_VISIBLE, MORE_THAN_ONE_FACE, FACE_TOO_FAR, FACE_TURNED, TOO_SMALL, NO_PICTURE, null] }, finished: { type: boolean } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/declaration:
+    post:
+      summary: Agree to be filmed, and get the sentence with a new code. An earlier sentence is no longer good
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [consent, language], properties: { consent: { type: boolean, const: true }, language: { $ref: "#/components/schemas/Language" }, outside: { type: boolean, default: false, description: "True when the user was told that another company turns the sound into text (`declaration.outside`). Otherwise only our own server listens" } } } } } }
+      responses: { "201": { description: Sentence, content: { application/json: { schema: { type: object, required: [id, text, expires_at, max_seconds], properties: { id: { type: string }, text: { type: string }, expires_at: { type: string, format: date-time }, max_seconds: { type: integer } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/declarations/{declarationId}/video:
+    post:
+      summary: The video, at most 12 MB, as the request body. It is checked afterwards; see `current_step.checking`
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary, description: WebM or MP4 with sound } } } }
+      responses: { "202": { description: Being checked }, default: { $ref: "#/components/responses/Error" } }
+  /me/steps/{stepId}/alternative:
+    post:
+      summary: Leave the movements or the declaration to a person. It never counts against the user
+      security: [{ userSession: [] }]
+      responses: { "204": { description: A person will arrange it }, default: { $ref: "#/components/responses/Error" } }
   /me/support-requests:
     post:
       summary: Ask for help, for another way, or report a private concern
@@ -348,6 +387,25 @@ paths:
       description: One `Range` is understood. Every piece is decrypted and checked on its way out; a changed one breaks the answer off.
       security: [{ adminSession: [] }]
       responses: { "200": { description: The whole file, content: { video/mp4: { schema: { type: string, format: binary } }, audio/mp4: { schema: { type: string, format: binary } } } }, "206": { description: The part that was asked for }, default: { $ref: "#/components/responses/Error" } }
+  /admin/settings/declaration:
+    get: { summary: The platform's settings for the spoken declaration, security: [{ adminSession: [] }], responses: { "200": { $ref: "#/components/responses/DeclarationSettings" }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Save them. They hold for cases that are created from now on
+      description: Every sentence needs `{name}`, `{platform}` and `{code}` exactly once. A workflow with `null` follows the platform.
+      security: [{ adminSession: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [required, max_seconds, templates, workflows], properties: { required: { type: boolean }, max_seconds: { type: integer, minimum: 10, maximum: 30 }, templates: { type: object, required: [fa-IR, ar, en, fr], properties: { fa-IR: { type: string, maxLength: 500 }, ar: { type: string, maxLength: 500 }, en: { type: string, maxLength: 500 }, fr: { type: string, maxLength: 500 } } }, workflows: { type: array, maxItems: 20, items: { type: object, required: [workflow_id, required], properties: { workflow_id: { type: string }, required: { type: [boolean, "null"] } } } } } } } }
+      responses: { "200": { $ref: "#/components/responses/DeclarationSettings" }, default: { $ref: "#/components/responses/Error" } }
+  /admin/settings/speech:
+    get: { summary: Who listens to declarations and who speaks first in calls, security: [{ adminSession: [] }], responses: { "200": { $ref: "#/components/responses/SpeechSettings" }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Save them
+      security: [{ adminSession: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [declarations, calls_first, elevenlabs_permission, elevenlabs_keep_nothing], properties: { declarations: { type: string, enum: [own, elevenlabs] }, calls_first: { type: [string, "null"], enum: [azure, elevenlabs, null] }, elevenlabs_permission: { type: [string, "null"], minLength: 5, maxLength: 200, description: Where the written permission is filed. Needed as soon as ElevenLabs is chosen for anything }, elevenlabs_keep_nothing: { type: boolean } } } } }
+      responses: { "200": { $ref: "#/components/responses/SpeechSettings" }, default: { $ref: "#/components/responses/Error" } }
   /admin/webhook-deliveries:
     get: { summary: The latest 100 deliveries, security: [{ adminSession: [] }], responses: { "200": { description: Deliveries }, default: { $ref: "#/components/responses/Error" } } }
   /admin/webhook-deliveries/{deliveryId}/redeliver:
@@ -377,6 +435,8 @@ components:
       content: { application/json: { schema: { type: object, required: [expected_version, reason_code], properties: { expected_version: { type: integer, minimum: 1, description: "The case_version you looked at. If it has changed: 409 VERSION_CONFLICT" }, reason_code: { $ref: "#/components/schemas/Code" } } } } }
   responses:
     Case: { description: Case, content: { application/json: { schema: { $ref: "#/components/schemas/Case" } } } }
+    DeclarationSettings: { description: Settings, content: { application/json: { schema: { type: object, required: [required, max_seconds, templates, default_templates, workflows], properties: { required: { type: boolean }, max_seconds: { type: integer }, templates: { type: object }, default_templates: { type: object }, workflows: { type: array, items: { type: object } } } } } } }
+    SpeechSettings: { description: Settings, content: { application/json: { schema: { type: object, required: [declarations, calls_first, elevenlabs_permission, elevenlabs_keep_nothing, ready], properties: { declarations: { type: string }, calls_first: { type: [string, "null"] }, elevenlabs_permission: { type: [string, "null"] }, elevenlabs_keep_nothing: { type: boolean }, ready: { type: object, description: What the server is set up for } } } } } }
     Session: { description: Session, content: { application/json: { schema: { type: object, required: [id, case_id, status, expires_at], properties: { id: { type: string }, case_id: { type: string }, status: { type: string, enum: [CREATED, ACTIVE, DISCONNECTED, ENDED, EXPIRED, REVOKED] }, expires_at: { type: string, format: date-time } } } } } }
     Error:
       description: Error
@@ -392,7 +452,7 @@ components:
                 properties:
                   code:
                     type: string
-                    enum: [ACCESS_EXPIRED, CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CONSENT_REQUIRED, DATE_INVALID, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RANGE_INVALID, RATE_LIMITED, RECORDING_CHANGED, RECORDING_REQUIRED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, TRANSCRIPT_NOT_AGREED, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
+                    enum: [ACCESS_EXPIRED, CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CHALLENGE_EXPIRED, CONSENT_REQUIRED, DATE_INVALID, DECLARATION_EXPIRED, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RANGE_INVALID, RATE_LIMITED, RECORDING_CHANGED, RECORDING_REQUIRED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, TRANSCRIPT_NOT_AGREED, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
                   message: { type: string }
                   request_id: { type: string }
                   details: { type: array, items: { type: object } }
@@ -401,7 +461,7 @@ components:
     Language: { type: string, enum: [fa-IR, ar, en, fr] }
     RecordingStatus: { type: string, enum: [STARTING, RECORDING, FINALIZING, COMPLETED, PARTIAL, FAILED, DELETED], description: "COMPLETED only after every file was stored and read back. PARTIAL: something is missing" }
     CaseStatus: { type: string, enum: [REQUIRED, INVITED, IN_PROGRESS, SUBMITTED, PROCESSING, UNDER_REVIEW, RESUBMISSION_REQUIRED, APPROVED, REJECTED, EXPIRED, CANCELLED, TECHNICAL_ERROR] }
-    StepType: { type: string, enum: [WELCOME, DEVICE_CHECK, DOCUMENT_SELECTION, DOCUMENT_FRONT, DOCUMENT_BACK, DOCUMENT_ANALYSIS, PASSIVE_LIVENESS, FACE_MATCHING, EVIDENCE_VALIDATION] }
+    StepType: { type: string, enum: [WELCOME, DEVICE_CHECK, DOCUMENT_SELECTION, DOCUMENT_FRONT, DOCUMENT_BACK, DOCUMENT_ANALYSIS, ACTIVE_LIVENESS, PASSIVE_LIVENESS, FACE_MATCHING, VIDEO_DECLARATION, EVIDENCE_VALIDATION] }
     StepStatus: { type: string, enum: [PENDING, ACTIVE, CAPTURED, CHECKING, PASSED, RETRY, NEEDS_REVIEW, NOT_APPLICABLE] }
     RestrictionLevel: { type: string, enum: [NONE, NOTIFY_ONLY, WITHDRAWAL_BLOCKED, FINANCIAL_BLOCKED, GAMEPLAY_BLOCKED, RESTRICTED_ACCESS] }
     CreateCase:
@@ -414,6 +474,7 @@ components:
         language: { $ref: "#/components/schemas/Language" }
         call_mode: { type: string, enum: [video, voice, hybrid, guided], default: guided, description: "The others offer a call beside the steps on the screen. In a video call the officer has a face; in a hybrid call the user may switch it on and off. Each has to be switched on for the platform, otherwise the answer is 422 WORKFLOW_UNSUPPORTED" }
         record_calls: { type: boolean, default: true, description: "False keeps recording out of this case, whatever the platform's settings say. True does not switch it on: the settings decide, and then the user" }
+        video_declaration: { type: boolean, description: "Whether this case needs the spoken declaration. Left out: as the workflow says, otherwise as the platform's settings say" }
         required_steps: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Code" }, description: "Steps you rely on. 422 when the workflow does not have one of them" }
         due_at: { type: string, format: date-time }
         contact: { type: object, properties: { email: { type: string, format: email } } }
@@ -446,5 +507,5 @@ components:
         steps: { type: array, items: { type: object, required: [id, type, status, attempts], properties: { id: { type: string }, type: { $ref: "#/components/schemas/StepType" }, status: { $ref: "#/components/schemas/StepStatus" }, attempts: { type: integer } } } }
     Evidence:
       type: object
-      required: [id, kind, sha256, version, superseded, deleted, created_at]
-      properties: { id: { type: string }, kind: { type: string, enum: [DOCUMENT_FRONT, DOCUMENT_BACK, SELFIE] }, sha256: { type: string }, version: { type: integer }, superseded: { type: boolean }, deleted: { type: boolean }, created_at: { type: string, format: date-time } }
+      required: [id, kind, content_type, sha256, version, superseded, deleted, created_at]
+      properties: { id: { type: string }, kind: { type: string, enum: [DOCUMENT_FRONT, DOCUMENT_BACK, SELFIE, LIVENESS_1, LIVENESS_2, LIVENESS_3, DECLARATION] }, content_type: { type: string }, sha256: { type: string }, version: { type: integer }, superseded: { type: boolean }, deleted: { type: boolean }, created_at: { type: string, format: date-time } }

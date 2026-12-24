@@ -1,3 +1,5 @@
+import type { Call } from "./components/useCall";
+
 export interface Platform {
   name: string;
   support_url: string;
@@ -8,6 +10,16 @@ export interface CurrentStep {
   id: string;
   type: string;
   problem: string | null;
+  /** The server is still looking at what was sent. */
+  checking: boolean;
+}
+/** What was read from the document, in the document's own calendar. */
+export interface Reading {
+  full_name?: string;
+  date_of_birth?: string;
+  document_number?: string;
+  expiry_date?: string;
+  calendar?: "persian" | "gregorian";
 }
 /** The answer of GET /v1/me/verification. */
 export interface Verification {
@@ -20,6 +32,9 @@ export interface Verification {
   retention_days: { face: number; documents: number };
   documents: { type: string; back: boolean }[];
   document: { country: string; type: string } | null;
+  reading: Reading | null;
+  /** `outside`: another company turns the sound into text. */
+  declaration: { outside: boolean } | null;
   steps: { id: string; type: string; done: boolean }[];
   current_step: CurrentStep | null;
   call_available: boolean;
@@ -46,4 +61,5 @@ export interface StepProps {
   view: Verification;
   step: CurrentStep;
   next: () => Promise<void>;
+  call: Pick<Call, "hush" | "borrow">;
 }

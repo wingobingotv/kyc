@@ -308,3 +308,32 @@ it("counts the recorder in the face's room, and never hides one", async () => {
   act(() => room.emit("disconnected"));
   expect(call.recording).toBe("none");
 });
+it("is quiet both ways while the user is filmed, and leaves the microphone as it was", async () => {
+  await begin();
+  const room = FakeRoom.last!;
+  act(() => room.join());
+  const sound = document.createElement("audio");
+  act(() => room.emit("trackSubscribed", { kind: "audio", attach: () => sound }));
+  await act(async () => call.hush(true));
+  expect([microphone.isMuted, sound.muted, call.muted]).toEqual([true, true, false]);
+  // A press on the button cannot open it again, and a voice that arrives now is not heard either.
+  await act(async () => call.mute());
+  const late = document.createElement("audio");
+  act(() => room.emit("trackSubscribed", { kind: "audio", attach: () => late }));
+  expect([microphone.isMuted, late.muted]).toEqual([true, true]);
+  await act(async () => call.hush(false));
+  expect([microphone.isMuted, sound.muted, late.muted]).toEqual([false, false, false]);
+
+  await act(async () => call.mute());
+  await act(async () => call.hush(true));
+  await act(async () => call.hush(false));
+  expect(microphone.isMuted).toBe(true);
+});
+it("does not start a call while the user is filmed", async () => {
+  await act(async () => call.hush(true));
+  await begin();
+  expect(asked).toEqual([]);
+  await act(async () => call.hush(false));
+  await begin();
+  expect(call.phase).toBe("connecting");
+});

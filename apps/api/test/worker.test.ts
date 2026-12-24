@@ -1,5 +1,6 @@
 import type { Platform } from "@kyc/platform-simulator";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { notConfigured, type EngineOutcome } from "../src/adapters/engines.js";
 import type { Tenant } from "../src/gen/client.js";
 import { cleanUp, deleteExpiredEvidence, deliverWebhooks, expireCases, processCases, queueReminders, sendNotifications, WEBHOOK_DELAYS } from "../src/services/worker.js";
 import { World } from "./harness.js";
@@ -153,7 +154,8 @@ describe("processing", () => {
   });
 
   it("never lets an engine's answer decide the case", async () => {
-    w.app.faceMatch = { evaluate: async () => ({ verdict: "FAIL", score: 0.01, engine: "test", engineVersion: "1", modelVersion: null, thresholdVersion: null, codes: ["LOW_SIMILARITY"] }) };
+    const same = async (): Promise<EngineOutcome> => ({ verdict: "PASS", score: 0.99, engine: "test", engineVersion: "1", modelVersion: null, thresholdVersion: null, codes: [], quality: null, problem: null });
+    w.app.engines = { ...notConfigured, faces: { compare: same }, genuineness: { genuine: same }, movements: { movement: same } };
     await platform.requireVerification("u");
     const { caseId } = platform.cases.get("u")!;
     await (await w.open((await platform.afterLogin("u"))!)).complete();
@@ -174,10 +176,12 @@ describe("retention", () => {
     expect(await deleteExpiredEvidence(w.app)).toBe(0);
     const again = await w.admin(tenant, "REVIEWER", "second@alpha.test");
     expect((await again.post(`/v1/verification-cases/${caseId}/approve`, { expected_version: view.case_version, reason_code: "DOCUMENTS_CONFIRMED" })).status).toBe(200);
-    expect(w.storage.objects.size).toBe(3);
+    expect(w.storage.objects.size).toBe(7);
     w.advance(90 * DAY);
-    expect(await deleteExpiredEvidence(w.app)).toBe(1);
-    expect([...w.storage.objects.keys()].some((k) => k.includes("facial-evidence"))).toBe(false);
+    // The face photo, three movements and the declaration, with its words.
+    expect(await deleteExpiredEvidence(w.app)).toBe(5);
+    expect([...w.storage.objects.keys()].every((k) => k.includes("/documents/"))).toBe(true);
+    expect(await w.read((tx) => tx.declaration.findFirst())).toMatchObject({ textEnc: null, nameEnc: null, codeEnc: null, heardEnc: null });
     w.advance(1735 * DAY);
     expect(await deleteExpiredEvidence(w.app)).toBe(2);
     expect(w.storage.objects.size).toBe(0);
