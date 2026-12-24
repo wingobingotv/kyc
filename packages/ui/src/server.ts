@@ -26,11 +26,11 @@ export function callHost(): string | null {
   return value ? new URL(value).host : null;
 }
 
-/** A new nonce for every page, and only our own API may be called. With calls, also the media server. */
-export function securityHeaders(request: NextRequest, options: { camera: boolean; calls?: string | null }): NextResponse {
+/** A new nonce for every page, and only our own API may be called. With calls, also the media server. `player`: recordings are played from our API. */
+export function securityHeaders(request: NextRequest, options: { camera: boolean; calls?: string | null; player?: boolean }): NextResponse {
   const nonce = randomBytes(18).toString("base64");
   const policy = [
-    "default-src 'none'", `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`, "style-src 'self' 'unsafe-inline'", "img-src 'self' blob: data:", "font-src 'self'", "media-src 'self' blob:",
+    "default-src 'none'", `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`, "style-src 'self' 'unsafe-inline'", "img-src 'self' blob: data:", "font-src 'self'", `media-src 'self' blob:${options.player ? ` ${apiOrigin()}` : ""}`,
     `connect-src 'self' ${apiOrigin()}${options.calls ? ` wss://${options.calls} https://${options.calls}` : ""}`, "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ].join("; ");
   const inner = new Headers(request.headers);

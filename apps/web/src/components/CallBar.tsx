@@ -3,21 +3,26 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { RemoteTrack } from "livekit-client";
 import { Button, Dialog, Notice } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
-import type { VideoOffer } from "@/types";
+import type { RecordingOffer, VideoOffer } from "@/types";
 import type { Call } from "./useCall";
 
 interface CallBarProps {
   call: Call;
   offered: boolean;
   video: VideoOffer | null;
+  recording: RecordingOffer | null;
   /** The user's own camera is open below and comes first, so the officer makes room. */
   camera: boolean;
 }
 
 /** The offer of a call, and the call itself. It stays in view while the step below scrolls. */
-export function CallBar({ call, offered, video, camera }: CallBarProps): ReactNode {
-  const { t, language } = useI18n();
+export function CallBar({ call, offered, video, recording, camera }: CallBarProps): ReactNode {
+  const { t, language, number } = useI18n();
   const [asking, setAsking] = useState(false);
+  const begin = (agreed: string | null): void => {
+    setAsking(false);
+    call.start(language === "fa" ? "fa-IR" : language, video, agreed);
+  };
   const title = t(video ? "video.title" : "call.title");
 
   if (call.phase === "off") {
@@ -30,9 +35,21 @@ export function CallBar({ call, offered, video, camera }: CallBarProps): ReactNo
           <Dialog title={title} close={t("close")} onClose={() => setAsking(false)}>
             <p>{t("call.text")}</p>
             {video ? <p>{t("video.text")}</p> : null}
-            <Notice>{t("call.privacy")}{video ? ` ${t("video.privacy")}` : null}</Notice>
+            <Notice>{t("call.privacy")}{video ? ` ${t("video.privacy")}` : null}{recording ? null : ` ${t("record.never")}`}</Notice>
+            {recording ? (
+              <Notice tone="warn">
+                <strong>{t("record.title")}</strong>
+                <ul className="mt-1 list-disc ps-5">
+                  <li>{t(recording.video ? "record.video" : "record.audio")}</li>
+                  {recording.transcript ? <li>{t("record.text")}</li> : null}
+                  <li>{t("record.keep", { days: number(recording.days) })}</li>
+                  <li>{t(recording.required ? "record.required" : "record.free")}</li>
+                </ul>
+              </Notice>
+            ) : null}
             <p className="text-soft">{t("call.choice")}</p>
-            <Button onClick={() => { setAsking(false); call.start(language === "fa" ? "fa-IR" : language, video); }}>{t("call.agree")}</Button>
+            <Button onClick={() => begin(recording?.terms ?? null)}>{t(recording ? "record.agree" : "call.agree")}</Button>
+            {recording && !recording.required ? <Button kind="plain" onClick={() => begin(null)}>{t("record.without")}</Button> : null}
           </Dialog>
         ) : null}
       </>
@@ -48,8 +65,10 @@ export function CallBar({ call, offered, video, camera }: CallBarProps): ReactNo
         <div className="flex items-center gap-3">
           {call.picture ? null : <Waves moving={speaking} />}
           <p className="min-w-0 flex-1 font-semibold">{t(live ? `call.${call.officer}` : "call.connecting")}</p>
+          {call.recording === "on" ? <span className="inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold text-bad"><span aria-hidden className="size-2.5 rounded-full bg-bad" />{t("record.on")}</span> : null}
           <Signal state={call.connection} label={t(`connection.${call.connection}`)} />
         </div>
+        {call.recording === "waiting" || call.recording === "missing" ? <p role="status" className={`text-sm ${call.recording === "missing" ? "text-warn" : "text-soft"}`}>{t(`record.${call.recording}`)}</p> : null}
         {call.connection !== "good" ? <p aria-hidden className="text-sm text-warn">{t(`connection.${call.connection}`)}</p> : null}
         {call.video === "starting" ? <p role="status" className="text-sm text-soft">{t("video.starting")}</p> : null}
         {call.videoNote ? <p role="status" className="text-sm text-warn">{t(`video.${call.videoNote}`)}</p> : null}

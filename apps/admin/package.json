@@ -6,7 +6,8 @@
   "scripts": {
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@kyc/ui": "*",
@@ -19,6 +20,7 @@
     "@types/node": "^24.19.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "happy-dom": "^21.0.4",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3"
   }

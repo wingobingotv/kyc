@@ -6,6 +6,7 @@ import { INBOUND, MAX_SKEW_SECONDS, readSignatureHeaders, verifySignature } from
 import type { Admin, AdminRole, Call, Session, Tenant } from "../gen/client.js";
 import { findAdmin } from "../services/admins.js";
 import { findOfficer } from "../services/calls.js";
+import type { MediaReply } from "../services/recordings.js";
 import type { Actor } from "../services/records.js";
 import { findUserSession } from "../services/sessions.js";
 import { limiter } from "./rateLimit.js";
@@ -28,6 +29,7 @@ export interface Reply {
   body?: unknown;
   cookie?: { name: string; value: string; maxAgeMs: number };
   image?: Buffer;
+  media?: MediaReply;
 }
 interface Context<B, Q> {
   caller: Caller;
@@ -154,6 +156,13 @@ async function once(app: App, tenant: Tenant, request: Request, raw: Buffer, wor
   }
 }
 
+/** Asks nginx to pass a file on at once. It would otherwise keep a large answer in a file of its own, unencrypted. */
+const UNBUFFERED = ["x-accel-buffering", "no"] as const;
+function play(h: ResponseToolkit, { stream, type, size, range }: MediaReply): ResponseObject {
+  const response = h.response(stream).type(type).header("accept-ranges", "bytes").header(...UNBUFFERED).bytes(range ? range[1] - range[0] + 1 : size);
+  return range ? response.code(206).header("content-range", `bytes ${range[0]}-${range[1]}/${size}`) : response;
+}
+
 export function register(app: App, server: Server, specs: RouteSpec[]): void {
   const limit = limiter(app.now);
   for (const spec of specs) {
@@ -189,7 +198,7 @@ export function register(app: App, server: Server, specs: RouteSpec[]): void {
         }
         const run = (): Promise<Reply> => spec.handler({ caller, body: parse(spec.body, json), query: parse(spec.query ?? Joi.object({}), request.query), params: request.params as Record<string, string>, raw, request });
         const reply = caller.kind === "platform" && spec.method === "POST" ? await once(app, caller.tenant, request, raw, run) : await run();
-        const response = reply.image ? h.response(reply.image).type("image/jpeg") : h.response(reply.body === undefined ? undefined : (reply.body as object)).code(reply.status);
+        const response = reply.media ? play(h, reply.media) : reply.image ? h.response(reply.image).type("image/jpeg").header(...UNBUFFERED) : h.response(reply.body === undefined ? undefined : (reply.body as object)).code(reply.status);
         if (reply.cookie) response.header("set-cookie", setCookie(reply.cookie.name, reply.cookie.value, reply.cookie.maxAgeMs));
         return response;
       },

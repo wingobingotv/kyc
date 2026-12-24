@@ -6,12 +6,14 @@ import { asPlatform } from "./core/app.js";
 import { base32 } from "./core/crypto.js";
 import type { AdminRole } from "./gen/client.js";
 import { createAdmin } from "./services/admins.js";
-import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallSettings, type CallSettingsInput } from "./services/tenants.js";
+import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallSettings, setRecordingSettings, type CallSettingsInput } from "./services/tenants.js";
 
 const USAGE = `
   tenant:create  --slug s --name n --login-url u --support-url u --return-origin o
   tenant:calls   --slug s [--modes guided,voice,video,hybrid] [--hybrid-starts voice|video] [--fallback yes|no]
                  [--weak-network-seconds n] [--call-minutes n] [--video-minutes n]     (shows the settings)
+  tenant:recording --slug s [--mode off|audio|video] [--required yes|no] [--transcript yes|no]
+                 [--quality standard|low] [--retention-days n]                         (shows the settings)
   key:add        --slug s --key-id id            (public key PEM on standard input)
   key:revoke     --key-id id
   webhook:add    --slug s --url https://...
@@ -19,12 +21,16 @@ const USAGE = `
 `;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "url", "email", "role", "modes", "hybrid-starts", "fallback", "weak-network-seconds", "call-minutes", "video-minutes"].map((n) => [n, { type: "string" as const }])),
+  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "url", "email", "role", "modes", "hybrid-starts", "fallback", "weak-network-seconds", "call-minutes", "video-minutes", "mode", "required", "transcript", "quality", "retention-days"].map((n) => [n, { type: "string" as const }])),
 });
 const need = (name: string): string => {
   const value = values[name];
   if (typeof value !== "string" || !value) throw new Error(`--${name} is required\n${USAGE}`);
   return value;
+};
+const oneOf = (name: string, yes: string, no: string): boolean => {
+  if (values[name] !== yes && values[name] !== no) throw new Error(`--${name} must be ${yes} or ${no}`);
+  return values[name] === yes;
 };
 const say = (line: string): boolean => process.stdout.write(`${line}\n`);
 
@@ -37,10 +43,6 @@ try {
       break;
     case "tenant:calls":
       {
-        const oneOf = (name: string, yes: string, no: string): boolean => {
-          if (values[name] !== yes && values[name] !== no) throw new Error(`--${name} must be ${yes} or ${no}`);
-          return values[name] === yes;
-        };
         const input: CallSettingsInput = {
           ...(values.modes ? { modes: need("modes").split(",") } : {}),
           ...(values["hybrid-starts"] ? { hybridStartsWithVideo: oneOf("hybrid-starts", "video", "voice") } : {}),
@@ -53,6 +55,19 @@ try {
         say(`Call settings saved.\n  modes: ${s.modes.join(", ")}\n  hybrid starts with: ${s.hybridStartsWithVideo ? "video" : "voice"}\n  goes on by voice when the video fails: ${s.fallbackToVoice ? "yes" : "no"}\n  weak network after: ${s.weakNetworkSeconds} s\n  longest call: ${s.callMinutes} min, of that with video: ${s.videoMinutes} min`);
         if (!app.rooms) say("No calls yet: LIVEKIT_PUBLIC_URL is empty.");
         else if (!app.config.faces && s.modes.some((m) => m === "video" || m === "hybrid")) say("No video yet: OFFICER_FACE is empty.");
+      }
+      break;
+    case "tenant:recording":
+      {
+        const s = await setRecordingSettings(app, need("slug"), {
+          ...(values.mode ? { mode: need("mode") } : {}),
+          ...(values.required ? { required: oneOf("required", "yes", "no") } : {}),
+          ...(values.transcript ? { transcript: oneOf("transcript", "yes", "no") } : {}),
+          ...(values.quality ? { quality: need("quality") } : {}),
+          ...(values["retention-days"] ? { retentionDays: Number(values["retention-days"]) } : {}),
+        });
+        say(`Recording settings saved.\n  records: ${{ off: "nothing", audio: "both voices", video: "both voices and the officer's face" }[s.mode]}\n  no call without it: ${s.required ? "yes" : "no"}\n  transcript: ${s.transcript ? "yes" : "no"}\n  picture quality: ${s.quality}\n  deleted: ${s.retentionDays} days after the case ends`);
+        if (s.mode !== "off" && !app.config.recordingsDir) say(`Nothing is recorded yet: CALL_RECORDING is empty.${s.required ? " Because recording is required, there are no calls until then." : ""}`);
       }
       break;
     case "key:add":

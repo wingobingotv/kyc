@@ -45,19 +45,20 @@ export async function transition(
   await audit(app, tx, {
     tenantId: tenant.id, actor, action: "case.status", targetType: "case", targetId: publicId("case", next.id), caseId: next.id, data: { from: current.status, to, ...data },
   });
-  await emit(app, tx, tenant, next);
+  await publish(app, tx, tenant, next, EVENT_FOR_STATUS[to]);
   return next;
 }
 
-async function emit(app: App, tx: Tx, tenant: Tenant, c: FullCase): Promise<void> {
+/** Queues an event for the platform. Every event tells the case's current status, so a receiver can always go by the last one. */
+export async function publish(app: App, tx: Tx, tenant: Tenant, c: FullCase, type: string, extra: Record<string, string> = {}): Promise<void> {
   const id = uuid();
   const payload = {
     id: publicId("evt", id),
-    type: EVENT_FOR_STATUS[c.status],
+    type,
     version: 1,
     occurred_at: app.now().toISOString(),
     tenant: tenant.slug,
-    data: { case_id: publicId("case", c.id), external_user_id: c.externalUser.externalId, status: c.status, case_version: c.version },
+    data: { case_id: publicId("case", c.id), external_user_id: c.externalUser.externalId, status: c.status, case_version: c.version, ...extra },
   };
   await tx.outboxEvent.create({ data: { id, tenantId: tenant.id, caseId: c.id, type: payload.type, payload, createdAt: app.now() } });
   const endpoints = await tx.webhookEndpoint.findMany({ where: { disabledAt: null } });
@@ -76,6 +77,7 @@ export interface CreateCaseInput {
   workflow_id: string;
   language: string;
   call_mode: string;
+  record_calls: boolean;
   required_steps?: string[];
   due_at?: Date;
   contact?: { email?: string };
@@ -114,7 +116,7 @@ export async function createCase(app: App, tx: Tx, tenant: Tenant, input: Create
   await tx.case.create({
     data: {
       id, tenantId: tenant.id, externalUserId: user.id, workflowVersionId: version.id, workflowKey: workflow.key,
-      reasonCode: input.reason_code, language: input.language, callMode: input.call_mode, dueAt: input.due_at ?? null,
+      reasonCode: input.reason_code, language: input.language, callMode: input.call_mode, recordCalls: input.record_calls, dueAt: input.due_at ?? null,
       mandatory: policy.mandatory_verification ?? true, redirectAfterLogin: policy.redirect_after_login ?? true,
       restrictionLevel: policy.restriction_level ?? "NONE", sendEmail: input.notification_policy?.send_email ?? true,
       createdAt: app.now(), updatedAt: app.now(),
@@ -124,7 +126,7 @@ export async function createCase(app: App, tx: Tx, tenant: Tenant, input: Create
   const created = await loadCase(tx, id);
   await timeline(app, tx, tenant.id, id, EVENT_FOR_STATUS.REQUIRED, actor, { reason_code: input.reason_code });
   await audit(app, tx, { tenantId: tenant.id, actor, action: "case.create", targetType: "case", targetId: publicId("case", id), caseId: id, data: { reason_code: input.reason_code, workflow: workflow.key, workflow_version: version.version } });
-  await emit(app, tx, tenant, created);
+  await publish(app, tx, tenant, created, EVENT_FOR_STATUS.REQUIRED);
   if (created.sendEmail) await queueNotification(app, tx, created, "INVITATION", "first");
   return { created: true, case: created };
 }
@@ -154,6 +156,10 @@ export async function scheduleDeletion(app: App, tx: Tx, tenant: Tenant, c: Full
   const after = (days: number): Date => new Date(app.now().getTime() + days * 86_400_000);
   await tx.evidence.updateMany({ where: { caseId: c.id, kind: "SELFIE", deletedAt: null }, data: { deleteAfter: after(decided ? tenant.selfieRetentionDays : ABANDONED_DAYS) } });
   await tx.evidence.updateMany({ where: { caseId: c.id, kind: { not: "SELFIE" }, deletedAt: null }, data: { deleteAfter: after(decided ? tenant.evidenceRetentionDays : ABANDONED_DAYS) } });
+  // Each recording keeps the time that its user was told.
+  for (const r of await tx.recording.findMany({ where: { caseId: c.id, deletedAt: null } })) {
+    await tx.recording.update({ where: { id: r.id }, data: { deleteAfter: after(decided ? r.retentionDays : Math.min(r.retentionDays, ABANDONED_DAYS)) } });
+  }
 }
 
 export async function requestResubmission(
@@ -203,6 +209,7 @@ export async function extendCase(app: App, tx: Tx, tenant: Tenant, id: string, i
     const other = await tx.case.findFirst({ where: { externalUserId: c.externalUserId, workflowKey: c.workflowKey, status: { in: OPEN_STATUSES } } });
     if (other) throw new ApiError(409, "CASE_ALREADY_OPEN", "The user already has another open case.");
     await tx.evidence.updateMany({ where: { caseId: c.id, deletedAt: null }, data: { deleteAfter: null } });
+    await tx.recording.updateMany({ where: { caseId: c.id, deletedAt: null }, data: { deleteAfter: null } });
     const next = await transition(app, tx, tenant, c, "INVITED", actor, { dueAt: input.due_at });
     if (next.sendEmail) await queueNotification(app, tx, next, "INVITATION", String(next.version));
     return next;

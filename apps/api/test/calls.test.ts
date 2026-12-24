@@ -88,7 +88,7 @@ describe("what the officer can do", () => {
       if (status !== 401 && !spec.access.includes("public")) open.push(`${spec.method} ${spec.path}`);
       w.advance(1000);
     }
-    expect(open.sort()).toEqual(["GET /officer/call", "POST /officer/call/joined", "POST /officer/call/left", "POST /officer/face", "POST /officer/face/ended", "POST /officer/tools"]);
+    expect(open.sort()).toEqual(["GET /officer/call", "POST /officer/call/joined", "POST /officer/call/left", "POST /officer/face", "POST /officer/face/ended", "POST /officer/tools", "POST /officer/transcript"]);
   });
 
   it("is not reachable from outside, even with a valid credential", async () => {

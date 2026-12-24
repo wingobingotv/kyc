@@ -41,14 +41,16 @@ class Officer(Agent):
         self._ends_at = now.ends_at
         self._voice = for_voice(self.language)
         self._platform = now.platform
+        self._recorded = now.recorded
         self._stop = asyncio.Event()
         self._face = face
         self._enter = enter
         self._leaving = False
 
     def line(self, name: Literal["opening", "finished", "time_up", "goodbye"]) -> str:
-        text: str = getattr(LINES[self.language], name)
-        return text.format(platform=self._platform)
+        lines = LINES[self.language]
+        text: str = getattr(lines, name)
+        return text.format(platform=self._platform, recording=lines.recorded if self._recorded else lines.not_recorded)
 
     # ---- Text on its way to the model and to the voice
 

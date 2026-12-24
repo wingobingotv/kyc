@@ -15,6 +15,7 @@ from .api import CallOver, EndReason, OfficerApi
 from .face import join
 from .officer import Officer
 from .providers import ears, face, mind, settings, voice
+from .transcript import Transcript
 
 log = logging.getLogger("kyc_officer")
 USER_ARRIVES_WITHIN = 60
@@ -52,6 +53,9 @@ async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
     def left(_: rtc.RemoteParticipant) -> None:
         end("USER_LEFT")
 
+    transcript = Transcript(api) if now.transcript else None
+    if transcript:
+        session.on("conversation_item_added", transcript.heard)
     session.on("error", failed)
     session.on("close", closed)
     ctx.room.on("participant_disconnected", left)
@@ -64,7 +68,8 @@ async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
     await session.start(
         officer,
         room=ctx.room,
-        # Nobody in the room may type to the officer or steer the session, and nothing is recorded.
+        # Nobody in the room may type to the officer or steer the session. `record` would send the call to LiveKit's cloud:
+        # when the user agreed to a recording, our own recorder makes it, beside this process.
         room_options=room_io.RoomOptions(text_input=False, video_input=False, close_on_disconnect=False),
         session_host=False,
         record=False,
@@ -81,6 +86,8 @@ async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
         # It still has to end the face's session, which costs money by the minute.
         await asyncio.wait({attending})
         await session.aclose()
+        if transcript:
+            await transcript.close()
 
 
 @server.rtc_session(agent_name="kyc-officer")

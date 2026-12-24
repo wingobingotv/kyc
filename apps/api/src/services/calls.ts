@@ -2,9 +2,10 @@ import { ApiError, asPlatform, forTenant, publicId, type App, type Tx } from "..
 import { newToken, sha256, uuid } from "../core/crypto.js";
 import { explain, guide, type OfficerTool, type Topic } from "../domain/officer.js";
 import { currentUserStep, isDone } from "../domain/workflow.js";
-import type { Call, Session, Tenant } from "../gen/client.js";
+import type { Call, Recording, Session, Tenant } from "../gen/client.js";
 import { callSettings, definitionOf, loadCase, lockCase } from "./cases.js";
 import { callAvailable, CONSENT_VERSION, requestSupport, videoOffer, type UserContext } from "./journey.js";
+import { followRecorders, recordingOffer, recordingSettings, startRecorder } from "./recordings.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
 
 /** Enough for a bad connection, and a limit on what one case can cost. */
@@ -50,32 +51,45 @@ async function finish(app: App, tx: Tx, call: Call, status: "ENDED" | "FAILED", 
   return count === 1;
 }
 
-export async function startCall(app: App, user: UserContext, language: string): Promise<{ url: string; token: string }> {
+/** `recording` is what the user agreed to have recorded, in the words of the offer they saw, or null when they did not agree. */
+export async function startCall(app: App, user: UserContext, language: string, recording: string | null): Promise<{ url: string; token: string }> {
   const { token: secret, hash } = newToken();
-  const { call, replaced } = await forTenant(app, user.tenant.id, async (tx) => {
+  const { call, replaced, record } = await forTenant(app, user.tenant.id, async (tx) => {
     const c = await lockCase(tx, user.session.caseId);
     const settings = await callSettings(tx, user.tenant.id);
-    if (!callAvailable(app, settings, c)) throw unavailable(409);
+    const wanted = await recordingSettings(tx, user.tenant.id);
+    if (!callAvailable(app, settings, wanted, c)) throw unavailable(409);
+    const offer = recordingOffer(app, wanted, c);
+    if (recording !== null && recording !== offer?.terms) throw new ApiError(409, "RECORDING_CHANGED", "What is recorded has changed. Show the user the new text and ask again.");
+    if (recording === null && offer?.required) throw new ApiError(409, "RECORDING_REQUIRED", "This platform has no calls without a recording. Continue on the screen.");
     const today = await tx.call.count({ where: { caseId: c.id, createdAt: { gt: new Date(app.now().getTime() - 24 * 60 * 60_000) } } });
     if (today >= CALLS_PER_DAY) throw new ApiError(409, "CALL_LIMIT", "No more calls are possible today. Continue on the screen.");
     const open = await tx.call.findMany({ where: { caseId: c.id, status: { in: [...OPEN] } } });
     for (const old of open) await finish(app, tx, old, "ENDED", "REPLACED", ENGINE);
     // Speech goes to an outside provider, so it has its own consent, given with the button that starts the call.
     await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: "VOICE_CALL", textVersion: CONSENT_VERSION, language, accepted: true, createdAt: app.now() } });
+    if (offer) await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: "CALL_RECORDING", textVersion: `${CONSENT_VERSION}/${offer.terms}`, language, accepted: recording !== null, createdAt: app.now() } });
     const created = await tx.call.create({
       data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, sessionId: user.session.id, language, tokenHash: new Uint8Array(hash), expiresAt: new Date(app.now().getTime() + settings.callMinutes * 60_000), createdAt: app.now() },
     });
     await timeline(app, tx, user.tenant.id, c.id, "call.started", { type: "user", id: null });
-    await audit(app, tx, { tenantId: user.tenant.id, actor: { type: "user", id: null }, action: "call.start", targetType: "call", targetId: roomOf(created), caseId: c.id, data: { consent: CONSENT_VERSION } });
-    return { call: created, replaced: open };
+    await audit(app, tx, { tenantId: user.tenant.id, actor: { type: "user", id: null }, action: "call.start", targetType: "call", targetId: roomOf(created), caseId: c.id, data: { consent: CONSENT_VERSION, recording } });
+    // Only now, in the same transaction as the consent. Without this row no recorder is ever started.
+    const record = offer && recording !== null
+      ? await tx.recording.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, callId: created.id, mode: offer.video ? "video" : "audio", required: offer.required, transcript: offer.transcript, quality: wanted.quality, retentionDays: offer.days, createdAt: app.now() } })
+      : null;
+    return { call: created, replaced: open, record };
   });
   await closeRooms(app, replaced);
   try {
     await app.rooms!.open(roomOf(call), JSON.stringify({ token: secret }));
+    // Before the user can enter, so that the recording has the first word too.
+    if (record && !(await startRecorder(app, record, "CALL", roomOf(call))) && record.required) throw new Error("Not recorded");
     return { url: app.rooms!.publicUrl, token: await app.rooms!.userToken(roomOf(call)) };
   } catch (err) {
     app.log.error({ call: call.id, error: err instanceof Error ? err.name : "Error" }, "call not started");
     await forTenant(app, user.tenant.id, (tx) => finish(app, tx, call, "FAILED", "PROVIDER_FAILURE", ENGINE));
+    await closeRooms(app, [call]);
     throw unavailable(503);
   }
 }
@@ -88,6 +102,8 @@ export async function hangUp(app: App, user: UserContext): Promise<void> {
   });
   await closeRooms(app, ended);
 }
+
+const recordingOf = (app: App, call: Call): Promise<Recording | null> => forTenant(app, call.tenantId, (tx) => tx.recording.findUnique({ where: { tenantId_callId: { tenantId: call.tenantId, callId: call.id } } }));
 
 /** The user's own open call, locked, so that two presses cannot start two faces. */
 async function openCall(tx: Tx, user: UserContext): Promise<Call | null> {
@@ -109,6 +125,8 @@ export async function showFace(app: App, user: UserContext): Promise<{ url: stri
   await closeFaceRoom(app, before);
   try {
     await app.rooms!.openFace(faceRoomOf(call));
+    const record = await recordingOf(app, call);
+    if (record && !(await startRecorder(app, record, "FACE", faceRoomOf(call))) && record.required) throw new Error("Not recorded");
     return { url: app.rooms!.publicUrl, token: await app.rooms!.faceToken(faceRoomOf(call), "user") };
   } catch (err) {
     app.log.error({ call: call.id, error: err instanceof Error ? err.name : "Error" }, "face not started");
@@ -178,7 +196,8 @@ async function situation(tx: Tx, caseId: string): Promise<Situation> {
 export async function officerView(app: App, { call, tenant }: OfficerContext): Promise<object> {
   const { now, settings } = await forTenant(app, tenant.id, async (tx) => ({ now: await situation(tx, call.caseId), settings: await callSettings(tx, tenant.id) }));
   const face = call.faceSince ? { number: call.faceNumber, ends_at: new Date(call.faceSince.getTime() + (settings.videoMinutes * 60 - call.faceSeconds) * 1000).toISOString() } : null;
-  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), ...now, face };
+  const recording = await recordingOf(app, call);
+  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face };
 }
 
 export async function officerJoined(app: App, { call, tenant }: OfficerContext): Promise<void> {
@@ -204,7 +223,8 @@ export async function useTool(app: App, officer: OfficerContext, input: ToolCall
         return forTenant(app, tenant.id, (tx) => situation(tx, call.caseId));
       case "explain": {
         const c = await forTenant(app, tenant.id, (tx) => loadCase(tx, call.caseId));
-        return { text: explain(input.topic!, { platform: tenant.name, documents: definitionOf(c).documents.map((d) => d.type), documentDays: tenant.evidenceRetentionDays, faceDays: tenant.selfieRetentionDays }) };
+        const recording = await recordingOf(app, call);
+        return { text: explain(input.topic!, { platform: tenant.name, documents: definitionOf(c).documents.map((d) => d.type), documentDays: tenant.evidenceRetentionDays, faceDays: tenant.selfieRetentionDays, recording: recording && { days: recording.retentionDays, transcript: recording.transcript } }) };
       }
       case "request_human_support": {
         // Someone may repeat the wish several times in one conversation. One open request says it all.
@@ -224,6 +244,13 @@ export async function useTool(app: App, officer: OfficerContext, input: ToolCall
     data: { tool: input.tool, ...(input.topic ? { topic: input.topic } : {}) },
   }));
   return result;
+}
+
+/** For the worker: looks after the recorders, and ends a call that has to be recorded and is not. */
+export async function followRecordings(app: App): Promise<void> {
+  const over = await followRecorders(app);
+  for (const call of over) await forTenant(app, call.tenantId, (tx) => finish(app, tx, call, "FAILED", "RECORDING_FAILURE", ENGINE));
+  await closeRooms(app, over);
 }
 
 /** For the worker: calls whose officer died without saying so, or whose user's session or case was closed. */

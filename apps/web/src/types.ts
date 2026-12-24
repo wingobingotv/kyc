@@ -25,6 +25,16 @@ export interface Verification {
   call_available: boolean;
   /** Null: calls have a voice only. */
   call_video: VideoOffer | null;
+  /** Null: calls are not recorded. */
+  call_recording: RecordingOffer | null;
+}
+export interface RecordingOffer {
+  /** Goes back to the server as it is, when the user has agreed to what it stands for. */
+  terms: string;
+  video: boolean;
+  required: boolean;
+  transcript: boolean;
+  days: number;
 }
 export interface VideoOffer {
   from_start: boolean;

@@ -33,6 +33,8 @@ x-api-env: &api-env
   LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
   # Empty: calls have a voice only. See "Video calls" in README.md.
   OFFICER_FACE: ${OFFICER_FACE:-}
+  # Where the recorder leaves its files. Empty: nothing is recorded. See "Recording calls" in README.md.
+  RECORDINGS_DIR: ${CALL_RECORDING:+/recordings}
 
 services:
   postgres:
@@ -97,6 +99,8 @@ services:
     environment: *api-env
     read_only: true
     tmpfs: [/tmp]
+    # It takes each finished file from here, encrypts it into the object storage and deletes it.
+    volumes: ["recordings:/recordings"]
     networks: [data, public]
     depends_on: { setup: { condition: service_completed_successfully } }
     # The worker writes the time after every round, so one that hangs is seen as well as one that died.
@@ -139,12 +143,17 @@ services:
           advertise_internal_ip: true
         room:
           auto_create: false
+        # Only for recording: how the media server and the recorder find each other. Empty address: not used.
+        redis:
+          address: "${CALL_RECORDING:+redis:6379}"
+          password: "${LIVEKIT_API_SECRET:-}"
         logging:
           level: info
           json: true
     # Signalling comes through nginx. Sound goes straight to the two public ports, encrypted.
     ports: ["127.0.0.1:54207:54207", "54208:54208/tcp", "54209:54209/udp"]
     networks: [public]
+    depends_on: { redis: { condition: service_healthy, required: false } }
     healthcheck: { test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:54207/"], interval: 15s, timeout: 5s, retries: 3, start_period: 10s }
 
   # The AI officer. It has no access to the database, the files or any key of the API.
@@ -182,6 +191,62 @@ services:
       rtc: { condition: service_healthy }
     healthcheck: { test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8081/', timeout=4)"], interval: 30s, timeout: 5s, retries: 3, start_period: 40s }
 
+  # ---- Recording of calls. These start only when COMPOSE_PROFILES contains `recording`; CALL_RECORDING must be set too.
+  redis:
+    <<: *service
+    image: redis:8.2.13-bookworm
+    profiles: [recording]
+    user: redis
+    environment: { REDISCLI_AUTH: "${LIVEKIT_API_SECRET:-}" }
+    # Kept on disk: after a restart the result of a recording can still be asked for.
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDISCLI_AUTH\" --appendonly yes"]
+    read_only: true
+    volumes: ["redis:/data"]
+    networks: [public]
+    healthcheck: { test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"], interval: 5s, timeout: 3s, retries: 20 }
+
+  # Runs once. The recorder and the worker are different users, and both write in this folder.
+  recordings-folder:
+    <<: *service
+    image: redis:8.2.13-bookworm
+    profiles: [recording]
+    restart: "no"
+    user: root
+    entrypoint: ["chmod", "0777", "/recordings"]
+    volumes: ["recordings:/recordings"]
+    network_mode: none
+
+  # The recorder. It joins a room unseen, after the user has agreed, and writes one file.
+  egress:
+    <<: *service
+    image: livekit/egress:v1.16.0
+    profiles: [recording]
+    # The image brings its own.
+    init: false
+    environment:
+      EGRESS_CONFIG_BODY: |
+        ws_url: ws://rtc:54207
+        api_key: "${LIVEKIT_API_KEY:-}"
+        api_secret: "${LIVEKIT_API_SECRET:-}"
+        redis:
+          address: redis:6379
+          password: "${LIVEKIT_API_SECRET:-}"
+        health_port: 8080
+        logging:
+          level: info
+        # Longer than any call. A recorder that was forgotten stops by itself.
+        session_limits:
+          file_output_max_duration: 30m
+    volumes: ["recordings:/recordings"]
+    networks: [public]
+    # On an update it first finishes what it is recording.
+    stop_grace_period: 2m
+    depends_on:
+      redis: { condition: service_healthy }
+      rtc: { condition: service_healthy }
+      recordings-folder: { condition: service_completed_successfully }
+    healthcheck: { test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/"], interval: 15s, timeout: 5s, retries: 3, start_period: 30s }
+
   # A pretend platform for trying the whole flow. Started only with `--profile simulator`.
   simulator:
     <<: *service
@@ -204,3 +269,6 @@ networks:
 volumes:
   postgres: { name: kyc-postgres }
   objects: { name: kyc-objects }
+  # Files that are not encrypted yet, for minutes. Not in the backup.
+  recordings: { name: kyc-recordings }
+  redis: { name: kyc-redis }

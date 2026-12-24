@@ -6,9 +6,11 @@ import type { VideoOffer } from "@/types";
 
 /** The officer is started when the room is made. If it has not come by then, it will not. */
 const OFFICER_JOINS_WITHIN = 15_000;
+/** The recorder starts with the call, or again after a failure. After this the user is told that there is none. */
+const RECORDER_JOINS_WITHIN = 10_000;
 
 /** Why there is no call now. Each has a text, `call.<reason>`. */
-export type CallNote = "ended" | "failed" | "blocked" | "limit";
+export type CallNote = "ended" | "failed" | "blocked" | "limit" | "changed";
 /** Why the officer has no face now, although it could have one. Each has a text, `video.<reason>`. */
 export type VideoNote = "gone" | "network" | "limit";
 export interface Call {
@@ -26,7 +28,10 @@ export interface Call {
   /** The officer's moving picture, once it may be shown. */
   picture: RemoteTrack | null;
   videoNote: VideoNote | null;
-  start: (language: string, offer: VideoOffer | null) => void;
+  /** `on` only while a recorder is really in one of the rooms: the media server says so, not our own plan. */
+  recording: "none" | "waiting" | "on" | "missing";
+  /** `agreed`: the terms of the recording that the user has agreed to, or null. */
+  start: (language: string, offer: VideoOffer | null, agreed: string | null) => void;
   /** Gives the officer a face, or takes it away. The call goes on either way. */
   show: () => void;
   hide: () => void;
@@ -48,8 +53,10 @@ interface Running {
   /** Of the call's room and of the face's. */
   quality: Map<Room, State["connection"]>;
   weak?: ReturnType<typeof setTimeout>;
+  agreed: string | null;
+  unrecorded?: ReturnType<typeof setTimeout>;
 }
-const QUIET: State = { phase: "off", note: null, officer: "listening", caption: "", muted: false, silent: false, connection: "good", video: "off", picture: null, videoNote: null };
+const QUIET: State = { phase: "off", note: null, officer: "listening", caption: "", muted: false, silent: false, connection: "good", video: "off", picture: null, videoNote: null, recording: "none" };
 const NO_FACE = { video: "off", picture: null } as const;
 
 /**
@@ -66,6 +73,7 @@ export function useCall(): Call {
     const call = current.current;
     current.current = null;
     clearTimeout(call?.weak);
+    clearTimeout(call?.unrecorded);
     call?.microphone?.stop();
     void call?.room?.disconnect();
     void call?.face?.room?.disconnect();
@@ -73,13 +81,27 @@ export function useCall(): Call {
   }, []);
   useEffect(() => () => close(null), [close]);
 
+  const look = useCallback((call: Running) => {
+    if (current.current !== call) return;
+    const on = [call.room, call.face?.room].some((room) => room?.isRecording);
+    if (on || !call.agreed) {
+      clearTimeout(call.unrecorded);
+      call.unrecorded = undefined;
+      return setState((s) => ({ ...s, recording: on ? "on" : "none" }));
+    }
+    if (call.unrecorded) return;
+    setState((s) => ({ ...s, recording: "waiting" }));
+    // The timer stays set, so that this is said once and not every time a room reports something.
+    call.unrecorded = setTimeout(() => setState((s) => (current.current === call ? { ...s, recording: "missing" } : s)), RECORDER_JOINS_WITHIN);
+  }, []);
   const drop = useCallback((call: Running, videoNote: VideoNote | null) => {
     const face = call.face;
     call.face = undefined;
     if (face?.room) call.quality.delete(face.room);
     void face?.room?.disconnect();
     if (current.current === call) setState((s) => ({ ...s, ...NO_FACE, videoNote }));
-  }, []);
+    look(call);
+  }, [look]);
   const takeAway = useCallback((call: Running, reason: "USER" | "NETWORK") => {
     if (!call.face) return;
     drop(call, reason === "NETWORK" ? "network" : null);
@@ -103,10 +125,11 @@ export function useCall(): Call {
       .on(events.ConnectionQualityChanged, (quality, who) => { if (who.isLocal) rate(quality === "poor" ? "weak" : quality === "lost" ? "lost" : "good"); })
       .on(events.Reconnecting, () => rate("lost"))
       .on(events.Reconnected, () => rate("good"))
+      .on(events.RecordingStatusChanged, () => look(call))
       .on(events.AudioPlaybackStatusChanged, () => {
         if (current.current === call) setState((s) => ({ ...s, silent: [call.room, call.face?.room].some((r) => r && !r.canPlaybackAudio) }));
       });
-  }, [takeAway]);
+  }, [look, takeAway]);
 
   const giveFace = useCallback((call: Running) => {
     if (call.face || !call.offer) return;
@@ -137,17 +160,18 @@ export function useCall(): Call {
         // The server closes this room when the time with video is over and when the face has failed.
         .on(RoomEvent.Disconnected, () => { if (wanted()) drop(call, "gone"); });
       await room.connect(ticket.url, ticket.token);
-      if (!wanted()) void room.disconnect();
+      if (!wanted()) return void room.disconnect();
+      look(call);
     })().catch((err: unknown) => {
       if (!wanted()) return;
       drop(call, asFailure(err).code === "VIDEO_LIMIT" ? "limit" : "gone");
       void api.post("/me/call/video", { on: false, reason: "PROVIDER_FAILURE" }).catch(() => undefined);
     });
-  }, [api, drop, watch]);
+  }, [api, drop, look, watch]);
 
-  const start = useCallback((language: string, offer: VideoOffer | null) => {
+  const start = useCallback((language: string, offer: VideoOffer | null, agreed: string | null) => {
     if (current.current) return;
-    const call: Running = { offer, quality: new Map() };
+    const call: Running = { offer, agreed, quality: new Map() };
     current.current = call;
     const alive = (): boolean => current.current === call;
     const change = (part: Partial<State>): void => { if (alive()) setState((s) => ({ ...s, ...part })); };
@@ -166,7 +190,7 @@ export function useCall(): Call {
       if (!alive()) return microphone.stop();
       call.microphone = microphone;
 
-      const ticket = await api.post<{ url: string; token: string }>("/me/call", { consent: true, language });
+      const ticket = await api.post<{ url: string; token: string }>("/me/call", { consent: true, language, recording: agreed });
       if (!alive()) return void api.post("/me/call/end").catch(() => undefined);
       const room = new Room();
       call.room = room;
@@ -203,11 +227,12 @@ export function useCall(): Call {
       await room.connect(ticket.url, ticket.token);
       await room.localParticipant.publishTrack(microphone);
       if (room.remoteParticipants.size) change({ phase: "live" });
+      look(call);
       if (alive() && offer?.from_start) giveFace(call);
     })().catch((err: unknown) => {
-      if (alive()) close(asFailure(err).code === "CALL_LIMIT" ? "limit" : "failed");
+      if (alive()) close(({ CALL_LIMIT: "limit", RECORDING_CHANGED: "changed", RECORDING_REQUIRED: "changed" } as const)[asFailure(err).code] ?? "failed");
     });
-  }, [api, close, giveFace, watch]);
+  }, [api, close, giveFace, look, watch]);
 
   const show = useCallback(() => { if (current.current?.room) giveFace(current.current); }, [giveFace]);
   const hide = useCallback(() => { if (current.current) takeAway(current.current, "USER"); }, [takeAway]);

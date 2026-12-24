@@ -8,7 +8,7 @@ import pino from "pino";
 import sharp from "sharp";
 import { notConfigured } from "../src/adapters/engines.js";
 import type { Mail } from "../src/adapters/mailer.js";
-import type { CallRooms, FaceGuest } from "../src/adapters/rooms.js";
+import type { CallRooms, FaceGuest, RecorderState, RecordingOrder } from "../src/adapters/rooms.js";
 import { MemoryStorage } from "../src/adapters/storage.js";
 import { asPlatform, type App } from "../src/core/app.js";
 import { totp } from "../src/core/crypto.js";
@@ -58,6 +58,27 @@ export class FakeRooms implements CallRooms {
   async faceToken(room: string, who: FaceGuest): Promise<string> {
     return `${who}-${room}`;
   }
+
+  /** Recorders by id. A test moves them along by hand. */
+  readonly recorders = new Map<string, { room: string; order: RecordingOrder; inRoom: boolean; stopped: boolean } & RecorderState>();
+  recorderDown = false;
+  async record(room: string, order: RecordingOrder): Promise<string> {
+    if (this.recorderDown) throw new Error("no recorder");
+    const id = `EG_${this.recorders.size + 1}`;
+    this.recorders.set(id, { room, order, inRoom: true, stopped: false, state: "running", startedAt: null, durationMs: 0, sizeBytes: 0 });
+    return id;
+  }
+  async recorder(id: string): Promise<RecorderState | null> {
+    return this.recorders.get(id) ?? null;
+  }
+  async stopRecorder(id: string): Promise<void> {
+    const r = this.recorders.get(id);
+    if (r) r.stopped = true;
+  }
+  async isRecorded(room: string): Promise<boolean | null> {
+    if (!this.briefs.has(room) && !this.faces.has(room)) return null;
+    return [...this.recorders.values()].some((r) => r.room === room && r.inRoom);
+  }
 }
 
 export class World {
@@ -77,7 +98,7 @@ export class World {
     w.app = {
       config: {
         production: false, host: "127.0.0.1", port: 0, databaseUrl: "", masterKey: randomBytes(32), signingKeyId: "kyc-1", signingKey: generateKeyPairSync("ed25519").privateKey,
-        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, faces: true, smtpUrl: null, mailFrom: "",
+        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, faces: true, recordingsDir: null, smtpUrl: null, mailFrom: "",
       },
       db: new PrismaClient({ adapter: new PrismaPGlite(w.pg) }),
       storage: w.storage,

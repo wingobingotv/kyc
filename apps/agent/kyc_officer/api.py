@@ -46,6 +46,9 @@ class Situation:
     step: Step | None
     steps_left: int
     face: Showing | None
+    # What the user agreed to before the call.
+    recorded: bool
+    transcript: bool
 
 
 class OfficerApi:
@@ -75,6 +78,8 @@ class OfficerApi:
             step=Step(step["type"], step["instruction"], step["problem"], step["attempts_left"]) if step else None,
             steps_left=found["steps_left"],
             face=Showing(face["number"], datetime.fromisoformat(face["ends_at"])) if face else None,
+            recorded=found["recorded"],
+            transcript=found["transcript"],
         )
 
     async def joined(self) -> None:
@@ -89,6 +94,9 @@ class OfficerApi:
 
     async def face_ended(self, number: int, reason: FaceEnd) -> None:
         await self._call("POST", "/face/ended", {"number": number, "reason": reason})
+
+    async def transcript(self, lines: list[dict[str, Any]]) -> None:
+        await self._call("POST", "/transcript", {"lines": lines})
 
     async def tool(self, tool: str, **arguments: str) -> dict[str, Any]:
         result: dict[str, Any] = await self._call("POST", "/tools", {"tool": tool, **arguments})

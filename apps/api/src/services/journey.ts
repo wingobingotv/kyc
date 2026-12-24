@@ -2,9 +2,10 @@ import { ApiError, cipherFor, forTenant, notFound, publicId, type App, type Tx }
 import { uuid } from "../core/crypto.js";
 import { checkDocument, type DocumentDetails } from "../domain/document.js";
 import { afterFailedTry, BIOMETRIC_STEPS, currentUserStep, isDone, readyToSubmit, type StepStatus } from "../domain/workflow.js";
-import type { CallSettings, Session, Step, Tenant } from "../gen/client.js";
+import type { CallSettings, RecordingSettings, Session, Step, Tenant } from "../gen/client.js";
 import { callSettings, definitionOf, loadCase, lockCase, transition, type FullCase } from "./cases.js";
 import { checkImage, storeObject } from "./evidence.js";
+import { recordingMissing, recordingOffer, recordingSettings } from "./recordings.js";
 import { audit, ENGINE, timeline } from "./records.js";
 import { activateNext } from "./sessions.js";
 
@@ -154,8 +155,8 @@ export async function requestSupport(app: App, user: UserContext, kind: string):
 }
 
 /** A call is offered only after the first step: no microphone before the privacy notice has been accepted. */
-export function callAvailable(app: App, settings: CallSettings, c: FullCase): boolean {
-  return app.rooms !== null && c.callMode !== "guided" && settings.modes.includes(c.callMode) && c.status === "IN_PROGRESS"
+export function callAvailable(app: App, settings: CallSettings, recording: RecordingSettings, c: FullCase): boolean {
+  return app.rooms !== null && !recordingMissing(app, recording, c) && c.callMode !== "guided" && settings.modes.includes(c.callMode) && c.status === "IN_PROGRESS"
     && c.steps.some((s) => s.type === "WELCOME" && isDone(s.status)) && currentUserStep(c.steps) !== undefined;
 }
 /** Whether the officer can have a face in this case, and who may switch it. */
@@ -178,6 +179,7 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
     const c = await loadCase(tx, user.session.caseId);
     const doc = await tx.identityDocument.findFirst({ where: { caseId: c.id, supersededAt: null } });
     const settings = await callSettings(tx, user.tenant.id);
+    const recording = await recordingSettings(tx, user.tenant.id);
     const current = c.status === "IN_PROGRESS" ? currentUserStep(c.steps) : undefined;
     const visible = c.steps.filter((s) => s.type !== "EVIDENCE_VALIDATION" && s.type !== "FACE_MATCHING" && s.status !== "NOT_APPLICABLE");
     return {
@@ -187,8 +189,9 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
       due_at: c.dueAt?.toISOString() ?? null,
       account: accountHint(c.externalUser.externalId, c.externalUser.emailEnc ? cipherFor(app, user.tenant).readText(c.externalUser.emailEnc, `user:${c.externalUserId}:email`) : null),
       platform: { name: user.tenant.name, support_url: user.tenant.supportUrl, return_url: user.session.returnUrl, login_url: user.tenant.loginUrl },
-      call_available: callAvailable(app, settings, c),
+      call_available: callAvailable(app, settings, recording, c),
       call_video: videoOffer(app, settings, c),
+      call_recording: recordingOffer(app, recording, c),
       consent_version: CONSENT_VERSION,
       retention_days: { face: user.tenant.selfieRetentionDays, documents: user.tenant.evidenceRetentionDays },
       documents: definitionOf(c).documents,

@@ -1,7 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { bootstrap } from "./bootstrap.js";
-import { endStaleCalls } from "./services/calls.js";
+import { endStaleCalls, followRecordings } from "./services/calls.js";
+import { deleteExpiredRecordings, saveRecordings, sweepPlainFiles } from "./services/recordings.js";
 import { cleanUp, deleteExpiredEvidence, deliverWebhooks, expireCases, processCases, queueReminders, sendNotifications } from "./services/worker.js";
 
 const app = bootstrap("kyc-worker");
@@ -18,6 +19,14 @@ async function attempt(name: string, task: () => Promise<unknown>): Promise<void
 }
 
 app.log.info("started");
+/** Beside the main loop: storing an hour of video takes a while, and no mail, webhook or running call may wait for it. */
+async function beside(name: string, task: () => Promise<unknown>): Promise<void> {
+  while (running) {
+    await attempt(name, task);
+    await sleep(2000);
+  }
+}
+const others = [beside("recorders", () => followRecordings(app)), beside("recordings", () => saveRecordings(app))];
 let lastSlow = 0;
 while (running) {
   await attempt("process", () => processCases(app));
@@ -28,6 +37,8 @@ while (running) {
     await attempt("expire", () => expireCases(app));
     await attempt("reminders", () => queueReminders(app));
     await attempt("retention", () => deleteExpiredEvidence(app));
+    await attempt("recording retention", () => deleteExpiredRecordings(app));
+    await attempt("plain recordings", () => sweepPlainFiles(app));
     await attempt("cleanup", () => cleanUp(app));
     await attempt("calls", () => endStaleCalls(app));
   }
@@ -35,4 +46,5 @@ while (running) {
   writeFileSync("/tmp/worker-alive", String(Date.now()));
   await sleep(2000);
 }
+await Promise.all(others);
 await app.db.$disconnect();

@@ -10,6 +10,7 @@ import * as calls from "../services/calls.js";
 import { cancelCase, caseView, createCase, decide, extendCase, loadCase, requestResubmission, statusView, type CreateCaseInput } from "../services/cases.js";
 import { evidenceView, grantAccess, MAX_UPLOAD_BYTES, readObject, renderForReview, useAccess } from "../services/evidence.js";
 import * as journey from "../services/journey.js";
+import * as recordings from "../services/recordings.js";
 import { createSession, exchangeGrant, revokeSession, sessionView } from "../services/sessions.js";
 import { ADMIN_COOKIE, USER_COOKIE, type Caller, type RouteSpec, type TenantCaller } from "./route.js";
 
@@ -61,6 +62,7 @@ export function routes(app: App): RouteSpec[] {
         workflow_id: text(64).required(),
         language: language.required(),
         call_mode: Joi.string().valid("video", "voice", "hybrid", "guided").default("guided"),
+        record_calls: Joi.boolean().default(true),
         required_steps: Joi.array().items(code).max(20),
         due_at: Joi.date().iso(),
         contact: Joi.object({ email: Joi.string().email({ tlds: false }).max(254) }),
@@ -264,9 +266,11 @@ export function routes(app: App): RouteSpec[] {
     }),
 
     // ---- The voice call: the user's side
-    define<{ language: string }>({
-      method: "POST", path: "/me/call", access: ["user"], body: Joi.object({ consent: Joi.boolean().valid(true).required(), language: language.required() }),
-      handler: async ({ caller, body }) => ({ status: 201, body: await calls.startCall(app, userOf(caller), body.language) }),
+    define<{ language: string; recording: string | null }>({
+      // Without `recording` nothing is recorded: silence is never consent.
+      method: "POST", path: "/me/call", access: ["user"],
+      body: Joi.object({ consent: Joi.boolean().valid(true).required(), language: language.required(), recording: Joi.string().max(64).allow(null).default(null) }),
+      handler: async ({ caller, body }) => ({ status: 201, body: await calls.startCall(app, userOf(caller), body.language, body.recording) }),
     }),
     define({
       method: "POST", path: "/me/call/end", access: ["user"],
@@ -286,7 +290,7 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
 
-    // ---- The call: the AI officer. Its credential opens these six routes and nothing else.
+    // ---- The call: the AI officer. Its credential opens these seven routes and nothing else.
     define({
       method: "GET", path: "/officer/call", access: ["officer"],
       handler: async ({ caller }) => ({ status: 200, body: await calls.officerView(app, officerOf(caller)) }),
@@ -325,6 +329,21 @@ export function routes(app: App): RouteSpec[] {
         kind: Joi.string().valid(...SUPPORT_KINDS).when("tool", { is: "request_human_support", then: Joi.required(), otherwise: Joi.forbidden() }),
       }),
       handler: async ({ caller, body }) => ({ status: 200, body: await calls.useTool(app, officerOf(caller), body) }),
+    }),
+
+    define<{ lines: recordings.SpokenLine[] }>({
+      method: "POST", path: "/officer/transcript", access: ["officer"],
+      body: Joi.object({
+        lines: Joi.array().min(1).max(20).required().items(Joi.object({
+          speaker: Joi.string().valid("user", "officer").required(), started_at: Joi.date().iso().required(), ended_at: Joi.date().iso().min(Joi.ref("started_at")).required(),
+          text: text(4000).required(), confidence: Joi.number().min(0).max(1),
+        })),
+      }),
+      handler: async ({ caller, body }) => {
+        const { tenant, call } = officerOf(caller);
+        await recordings.addTranscript(app, tenant, call, body.lines);
+        return { status: 204 };
+      },
     }),
 
     // ---- Reviewers
@@ -397,6 +416,31 @@ export function routes(app: App): RouteSpec[] {
         const { tenant, admin } = adminOf(caller);
         const evidence = await inTenant(caller, (tx) => useAccess(app, tx, params.token!, admin.id));
         return { status: 200, image: await renderForReview(await readObject(app, tenant, evidence)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/verification-cases/{caseId}/recordings", access: ["admin"], roles: MAY.openEvidence,
+      handler: async ({ caller, params }) => ({ status: 200, body: await inTenant(caller, (tx) => recordings.recordingsOf(tx, caseId(params))) }),
+    }),
+    define<{ reason: string }>({
+      method: "POST", path: "/recordings/{recordingId}/access", access: ["admin"], roles: MAY.openEvidence, body: Joi.object({ reason: text(200).min(5).required() }),
+      handler: async ({ caller, params, body }) => {
+        const { tenant, actor } = adminOf(caller);
+        return { status: 201, body: await inTenant(caller, (tx) => recordings.openRecording(app, tx, tenant, readId("rec", params.recordingId!), body.reason, actor)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/recordings/{recordingId}/transcript", access: ["admin"], roles: MAY.openEvidence,
+      handler: async ({ caller, params }) => {
+        const { tenant, admin } = adminOf(caller);
+        return { status: 200, body: await inTenant(caller, (tx) => recordings.transcriptOf(app, tx, tenant, readId("rec", params.recordingId!), admin.id)) };
+      },
+    }),
+    define({
+      method: "GET", path: "/recordings/{recordingId}/parts/{partId}", access: ["admin"], roles: MAY.openEvidence,
+      handler: async ({ caller, params, request }) => {
+        const { tenant, admin } = adminOf(caller);
+        return { status: 200, media: await recordings.playPart(app, tenant, readId("rec", params.recordingId!), readId("part", params.partId!), admin.id, request.headers.range as string | undefined) };
       },
     }),
     define({

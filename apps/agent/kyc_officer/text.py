@@ -11,6 +11,8 @@ class Lines:
     """Approved text. It is never generated, so a user always hears it in full and unchanged."""
 
     opening: str
+    recorded: str
+    not_recorded: str
     finished: str
     time_up: str
     goodbye: str
@@ -18,25 +20,33 @@ class Lines:
 
 LINES: dict[str, Lines] = {
     "fa": Lines(
-        opening="سلام، وقتتون بخیر. من دستیار هوش مصنوعی {platform} هستم، نه یه آدم واقعی، و این تماس ضبط نمی‌شه. اینجام که توی مراحل احراز هویت روی صفحه کمکتون کنم. لطفاً شماره‌های مدارکتون رو برای من نخونید؛ فقط روی صفحه واردشون کنید.",
+        opening="سلام، وقتتون بخیر. من دستیار هوش مصنوعی {platform} هستم، نه یه آدم واقعی، و {recording}. اینجام که توی مراحل احراز هویت روی صفحه کمکتون کنم. لطفاً شماره‌های مدارکتون رو برای من نخونید؛ فقط روی صفحه واردشون کنید.",
+        recorded="این تماس، همون‌طور که قبول کردید، ضبط می‌شه",
+        not_recorded="این تماس ضبط نمی‌شه",
         finished="کار شما تموم شد، ممنون از همراهی‌تون. مدارکتون رو یه همکار بررسی می‌کنه و نتیجه رو {platform} بهتون خبر می‌ده. روزتون بخیر.",
         time_up="وقت این تماس تموم شد. می‌تونید همین مرحله رو روی صفحه ادامه بدید، یا اگه لازم بود دوباره تماس بگیرید. روزتون بخیر.",
         goodbye="باشه، تماس رو قطع می‌کنم. می‌تونید هر وقت خواستید از همین مرحله ادامه بدید. روزتون بخیر.",
     ),
     "ar": Lines(
-        opening="مرحباً بك. أنا المساعد الذكي لدى {platform}، ولست شخصاً حقيقياً، وهذه المكالمة غير مسجَّلة. أنا هنا لمساعدتك في خطوات التحقق من الهوية على الشاشة. من فضلك لا تقرأ لي أرقام وثائقك، بل اكتبها على الشاشة فقط.",
+        opening="مرحباً بك. أنا المساعد الذكي لدى {platform}، ولست شخصاً حقيقياً، {recording}. أنا هنا لمساعدتك في خطوات التحقق من الهوية على الشاشة. من فضلك لا تقرأ لي أرقام وثائقك، بل اكتبها على الشاشة فقط.",
+        recorded="وهذه المكالمة تُسجَّل بموافقتك",
+        not_recorded="وهذه المكالمة غير مسجَّلة",
         finished="لقد أكملت جميع الخطوات، شكراً لك. سيراجع أحد الموظفين مستنداتك، وستصلك النتيجة من {platform}. مع السلامة.",
         time_up="انتهى وقت هذه المكالمة. يمكنك متابعة الخطوة نفسها على الشاشة، أو الاتصال مرة أخرى عند الحاجة. مع السلامة.",
         goodbye="حسناً، سأنهي المكالمة. يمكنك المتابعة من الخطوة نفسها متى شئت. مع السلامة.",
     ),
     "en": Lines(
-        opening="Hello. I'm the AI assistant of {platform}. I'm not a real person, and this call is not recorded. I'm here to help you with the identity steps on your screen. Please don't read me any numbers from your documents. Type them on the screen instead.",
+        opening="Hello. I'm the AI assistant of {platform}. I'm not a real person, and this call is {recording}. I'm here to help you with the identity steps on your screen. Please don't read me any numbers from your documents. Type them on the screen instead.",
+        recorded="recorded, as you agreed",
+        not_recorded="not recorded",
         finished="That was the last step. Thank you. A member of staff will review your documents, and {platform} will tell you the result. Goodbye.",
         time_up="The time for this call is up. You can carry on with the same step on the screen, or call again if you need to. Goodbye.",
         goodbye="All right, I'll end the call. You can carry on from the same step whenever you like. Goodbye.",
     ),
     "fr": Lines(
-        opening="Bonjour. Je suis l'assistant IA de {platform}. Je ne suis pas une vraie personne, et cet appel n'est pas enregistré. Je suis là pour vous aider dans les étapes de vérification d'identité à l'écran. Merci de ne pas me lire les numéros de vos documents : saisissez-les uniquement à l'écran.",
+        opening="Bonjour. Je suis l'assistant IA de {platform}. Je ne suis pas une vraie personne, et cet appel {recording}. Je suis là pour vous aider dans les étapes de vérification d'identité à l'écran. Merci de ne pas me lire les numéros de vos documents : saisissez-les uniquement à l'écran.",
+        recorded="est enregistré, comme vous l'avez accepté",
+        not_recorded="n'est pas enregistré",
         finished="C'était la dernière étape, merci. Un membre de l'équipe va examiner vos documents, et {platform} vous communiquera le résultat. Au revoir.",
         time_up="Le temps prévu pour cet appel est écoulé. Vous pouvez poursuivre la même étape à l'écran, ou rappeler si besoin. Au revoir.",
         goodbye="Très bien, je mets fin à l'appel. Vous pourrez reprendre à la même étape quand vous le souhaitez. Au revoir.",
@@ -62,9 +72,9 @@ _ONE = rf"(?:\d|\b(?:{'|'.join(sorted(_DIGIT_WORDS, key=len, reverse=True))})\b)
 _NUMBER = re.compile(rf"{_ONE}(?:[\s\-–./،,]*{_ONE}){{5,}}", re.IGNORECASE)
 
 
-def without_numbers(text: str) -> str:
+def without_numbers(text: str, mark: str = "[number removed]") -> str:
     """Six digits or more, written or spoken one by one: a document, card or phone number, or a date of birth."""
-    return _NUMBER.sub("[number removed]", text)
+    return _NUMBER.sub(mark, text)
 
 
 def for_model(chat: llm.ChatContext) -> llm.ChatContext:

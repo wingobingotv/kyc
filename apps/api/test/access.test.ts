@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Platform } from "@kyc/platform-simulator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { forTenant } from "../src/core/app.js";
+import { forTenant, publicId } from "../src/core/app.js";
+import { uuid } from "../src/core/crypto.js";
 import { routes } from "../src/http/routes.js";
 import type { Tenant } from "../src/gen/client.js";
 import { ADMIN, cookieOf, Person, WEB, World } from "./harness.js";
@@ -28,16 +29,28 @@ beforeAll(async () => {
   const [help] = (await admin.get(`/v1/admin/cases/${caseId}`)).body.support_requests;
   const link = (await admin.post(`/v1/evidence/${evidence.id}/access-token`, { reason: "Isolation test" })).body.url as string;
   const [delivery] = (await admin.get("/v1/admin/webhook-deliveries")).body;
-  ids = { caseId, sessionId: session.body.session_id, stepId, externalUserId: "a-user", evidenceId: evidence.id, deliveryId: delivery.id, supportRequestId: help.id, token: link.split("/").at(-1)! };
+  ids = { caseId, sessionId: session.body.session_id, stepId, externalUserId: "a-user", evidenceId: evidence.id, deliveryId: delivery.id, supportRequestId: help.id, token: link.split("/").at(-1)!, ...(await recording(a.tenant.id)) };
 });
 afterAll(() => w.stop());
 beforeEach(() => w.advance(61_000));
+
+/** One that belongs to platform a and could be played. */
+async function recording(tenantId: string): Promise<{ recordingId: string; partId: string }> {
+  const [callId, recordingId, partId] = [uuid(), uuid(), uuid()];
+  await w.read(async (tx) => {
+    const { id: sessionId, caseId } = await tx.session.findFirstOrThrow({ where: { tenantId } });
+    await tx.call.create({ data: { id: callId, tenantId, caseId, sessionId, language: "en", tokenHash: new Uint8Array(32), status: "ENDED", expiresAt: w.time } });
+    await tx.recording.create({ data: { id: recordingId, tenantId, caseId, callId, mode: "audio", required: false, transcript: false, quality: "low", retentionDays: 1, status: "COMPLETED" } });
+    await tx.recordingPart.create({ data: { id: partId, tenantId, recordingId, kind: "CALL", room: "r", status: "COMPLETED", sha256: "0", pieces: 1, sizeBytes: 1, durationMs: 1, startedAt: w.time } });
+  });
+  return { recordingId: publicId("rec", recordingId), partId: publicId("part", partId) };
+}
 
 const later = "2027-06-01T00:00:00.000Z";
 const BODIES: Record<string, unknown> = {
   approve: { expected_version: 1, reason_code: "OK_CONFIRMED" }, reject: { expected_version: 1, reason_code: "OK_CONFIRMED" }, cancel: { expected_version: 1, reason_code: "OK_CONFIRMED" },
   resubmission: { expected_version: 1, steps: [{ type: "DOCUMENT_FRONT", reason_code: "UNCLEAR" }] }, extend: { expected_version: 1, due_at: later },
-  notes: { text: "note" }, "access-token": { reason: "Isolation test" }, consents: { privacy: true, biometric: true, language: "en" }, "device-check": { camera: true },
+  notes: { text: "note" }, "access-token": { reason: "Isolation test" }, access: { reason: "Isolation test" }, consents: { privacy: true, biometric: true, language: "en" }, "device-check": { camera: true },
   document: { country: "IR", type: "PASSPORT" }, details: { full_name: "x", date_of_birth: "1990-01-01", document_number: "1", calendar: "gregorian" },
 };
 const fill = (path: string): string => `/v1${path.replace(/\{(\w+)\}/g, (_, name: string) => ids[name]!)}`;

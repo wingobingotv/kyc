@@ -293,7 +293,7 @@ async def test_it_begins_in_the_call_and_moves_between_two_sentences() -> None:
     kyc.show()
     async with scene(kyc, lambda: mask) as on:
         await appeared(on)
-        assert said(on.session)[0] == LINES["fa"].opening.format(platform="WingoBingo")
+        assert said(on.session)[0] == LINES["fa"].opening.format(platform="WingoBingo", recording=LINES["fa"].not_recorded)
         assert on.call.sentences >= 1 and mask.speaker.sentences == 0 and not on.call.length
         assert mask.ticket and mask.ticket.provider_token == "provider-ticket"
         await speak(on, mask.speaker)

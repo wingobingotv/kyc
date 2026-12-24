@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CallBar } from "../src/components/CallBar";
 import { useCall, type Call } from "../src/components/useCall";
 import { Providers } from "../src/components/Providers";
-import type { VideoOffer } from "../src/types";
+import type { RecordingOffer, VideoOffer } from "../src/types";
 
 type Listener = (...args: unknown[]) => void;
 /** Stands for LiveKit's room. The test decides when the officer comes and goes. */
@@ -18,6 +18,8 @@ class FakeRoom {
   readonly connect = vi.fn(async () => undefined);
   readonly startAudio = vi.fn(async () => undefined);
   canPlaybackAudio = true;
+  isRecording = false;
+  recorder(present: boolean): void { this.isRecording = present; this.emit("recordingStatusChanged", present); }
   text: ((reader: AsyncIterable<string>, from: { identity: string }) => void) | null = null;
   private readonly listeners = new Map<string, Listener[]>();
   constructor() { FakeRoom.last = this; FakeRoom.all.push(this); }
@@ -30,7 +32,7 @@ const microphone = { isMuted: false, stop: vi.fn(), mute: vi.fn(async () => { mi
 const openMicrophone = vi.fn(async () => microphone);
 vi.mock("livekit-client", () => ({
   Room: FakeRoom, createLocalAudioTrack: () => openMicrophone(), Track: { Kind: { Audio: "audio" } },
-  RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed", ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected", ParticipantAttributesChanged: "participantAttributesChanged", AudioPlaybackStatusChanged: "audioPlaybackChanged", Disconnected: "disconnected", ActiveSpeakersChanged: "activeSpeakersChanged", ConnectionQualityChanged: "connectionQualityChanged", Reconnecting: "reconnecting", Reconnected: "reconnected" },
+  RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed", ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected", ParticipantAttributesChanged: "participantAttributesChanged", AudioPlaybackStatusChanged: "audioPlaybackChanged", Disconnected: "disconnected", ActiveSpeakersChanged: "activeSpeakersChanged", ConnectionQualityChanged: "connectionQualityChanged", Reconnecting: "reconnecting", Reconnected: "reconnected", RecordingStatusChanged: "recordingStatusChanged" },
 }));
 
 let call: Call;
@@ -38,17 +40,18 @@ let root: Root;
 let page: HTMLElement;
 let camera = false;
 let offer: VideoOffer | null = null;
+let recording: RecordingOffer | null = null;
 const asked: string[] = [];
 let answer: () => Response;
 function Page(): ReactNode {
   const now = useCall();
   useLayoutEffect(() => { call = now; });
-  return <CallBar call={now} offered video={offer} camera={camera} />;
+  return <CallBar call={now} offered video={offer} recording={recording} camera={camera} />;
 }
 const draw = (): Promise<void> => act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><Page /></Providers>));
 const settle = (ms = 0): Promise<void> => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-const begin = async (): Promise<void> => {
-  act(() => call.start("fa-IR", offer));
+const begin = async (agreed: string | null = null): Promise<void> => {
+  act(() => call.start("fa-IR", offer, agreed));
   await vi.dynamicImportSettled();
   await settle();
 };
@@ -60,7 +63,7 @@ beforeEach(async () => {
   microphone.isMuted = false;
   FakeRoom.last = null;
   FakeRoom.all = [];
-  offer = null;
+  offer = recording = null;
   camera = false;
   asked.length = 0;
   answer = () => Response.json({ url: "wss://rtc.test", token: "t" }, { status: 201 });
@@ -80,7 +83,7 @@ afterEach(async () => {
 
 it("connects, follows the officer and hangs up", async () => {
   await begin();
-  expect(asked).toEqual(['/me/call {"consent":true,"language":"fa-IR"}']);
+  expect(asked).toEqual(['/me/call {"consent":true,"language":"fa-IR","recording":null}']);
   expect(call.phase).toBe("connecting");
   const room = FakeRoom.last!;
   expect(room.connect).toHaveBeenCalledWith("wss://rtc.test", "t");
@@ -111,7 +114,7 @@ it("does not use up a call when the microphone is refused", async () => {
   expect(call).toMatchObject({ phase: "off", note: "blocked" });
   expect(asked).toEqual([]);
 });
-it.each([[409, "CALL_LIMIT", "limit"], [409, "CALL_UNAVAILABLE", "failed"], [503, "CALL_UNAVAILABLE", "failed"]])("says why there is no call: %i %s", async (status, code, note) => {
+it.each([[409, "CALL_LIMIT", "limit"], [409, "CALL_UNAVAILABLE", "failed"], [503, "CALL_UNAVAILABLE", "failed"], [409, "RECORDING_CHANGED", "changed"]])("says why there is no call: %i %s", async (status, code, note) => {
   answer = () => Response.json({ error: { code, details: [] } }, { status });
   await begin();
   expect(call).toMatchObject({ phase: "off", note });
@@ -162,7 +165,7 @@ it("shows the face from its own room, at the officer's first pause", async () =>
   offer = OFFER;
   await begin();
   const [voice, room] = FakeRoom.all as [FakeRoom, FakeRoom];
-  expect(asked).toEqual(['/me/call {"consent":true,"language":"fa-IR"}', '/me/call/video {"on":true}']);
+  expect(asked).toEqual(['/me/call {"consent":true,"language":"fa-IR","recording":null}', '/me/call/video {"on":true}']);
   act(() => voice.join());
   saying("speaking");
   const picture = track("video");
@@ -243,4 +246,65 @@ it("leaves no face behind when the user hangs up", async () => {
   await act(async () => call.end());
   expect(room.disconnect).toHaveBeenCalled();
   expect(call).toMatchObject({ phase: "off", video: "off", picture: null });
+});
+
+// ---- Recording
+
+const RECORDING: RecordingOffer = { terms: "audio+text;90d", video: false, required: false, transcript: true, days: 90 };
+const press = (text: string): Promise<void> => act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent === text)!.click(); });
+const ask = async (offered: RecordingOffer | null): Promise<string> => {
+  recording = offered;
+  await draw();
+  await press("Talk to the AI assistant");
+  return page.querySelector("dialog")!.textContent!;
+};
+
+it("says what is recorded and for how long, and takes a yes or a no", async () => {
+  expect(await ask(RECORDING)).toMatch(/would like to record.*Your voice and the assistant’s voice.*written down.*90/s);
+  expect(page.textContent).not.toContain("We do not record");
+  await press("Start without a recording");
+  await vi.dynamicImportSettled();
+  await settle();
+  expect(asked).toEqual(['/me/call {"consent":true,"language":"en","recording":null}']);
+  expect(call.recording).toBe("none");
+  await act(async () => call.end());
+  await ask(RECORDING);
+  await press("I agree, record and start the call");
+  await vi.dynamicImportSettled();
+  await settle();
+  expect(asked.at(-1)).toBe('/me/call {"consent":true,"language":"en","recording":"audio+text;90d"}');
+});
+it("offers no call without a recording where there is none, and says so where nothing is recorded", async () => {
+  expect(await ask({ ...RECORDING, required: true })).toContain("only possible with a recording");
+  expect(buttons()).not.toContain("Start without a recording");
+  await press("Close");
+  expect(await ask(null)).toContain("We do not record the call.");
+  expect(buttons()).toContain("I agree, start the call");
+});
+it("shows the sign for recording only while a recorder is there", async () => {
+  recording = RECORDING;
+  await begin(RECORDING.terms);
+  const room = FakeRoom.last!;
+  act(() => room.join());
+  expect(call.recording).toBe("waiting");
+  expect(page.textContent).not.toContain("Recording");
+  act(() => room.recorder(true));
+  expect(call.recording).toBe("on");
+  expect(page.textContent).toContain("Recording");
+  // It stops: a new one has ten seconds, then the user is told.
+  act(() => room.recorder(false));
+  expect(call.recording).toBe("waiting");
+  await settle(10_000);
+  expect(call).toMatchObject({ phase: "live", recording: "missing" });
+  act(() => room.recorder(true));
+  expect(call.recording).toBe("on");
+});
+it("counts the recorder in the face's room, and never hides one", async () => {
+  offer = OFFER;
+  const { room } = await face();
+  // Not agreed to, so this must not happen. If it does, the user sees it.
+  act(() => room.recorder(true));
+  expect(call.recording).toBe("on");
+  act(() => room.emit("disconnected"));
+  expect(call.recording).toBe("none");
 });

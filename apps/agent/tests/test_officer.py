@@ -10,10 +10,12 @@ import pytest
 from livekit.agents import AgentSession, llm
 
 from kyc_officer import officer as module
+from kyc_officer import transcript as transcript_module
 from kyc_officer.api import OfficerApi
 from kyc_officer.officer import Officer
 from kyc_officer.providers import VOICES, ears, mind, settings, voice
 from kyc_officer.text import LINES, for_voice, without_numbers
+from kyc_officer.transcript import Transcript, line
 
 Reply = str | tuple[str, dict[str, Any]]
 FRONT = {"type": "DOCUMENT_FRONT", "instruction": "Photograph the front.", "problem": None, "attempts_left": 5}
@@ -30,6 +32,9 @@ class Kyc:
         self.face_ended: list[dict[str, Any]] = []
         self.down = False
         self.used: list[dict[str, str]] = []
+        self.recorded = False
+        self.lines: list[dict[str, Any]] = []
+        self.trouble: list[int] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -37,13 +42,18 @@ class Kyc:
         if self.over or request.headers["authorization"] != "Bearer secret":
             return httpx.Response(401, json={"error": {"code": "SESSION_EXPIRED"}})
         if request.url.path == "/v1/officer/call":
-            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face})
+            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "recorded": self.recorded, "transcript": self.recorded})
         if request.url.path == "/v1/officer/face":
             return httpx.Response(200, json={"number": 1, "room": "call_1_face_1", "url": "wss://rtc.test", "officer_token": "officer-ticket", "provider_token": "provider-ticket"})
         body = json.loads(request.content)
         if request.url.path == "/v1/officer/face/ended":
             self.face_ended.append(body)
             self.face = None
+            return httpx.Response(204)
+        if request.url.path == "/v1/officer/transcript":
+            if self.trouble:
+                return httpx.Response(self.trouble.pop(0), json={})
+            self.lines += body["lines"]
             return httpx.Response(204)
         self.used.append(body)
         return httpx.Response(200, json={"text": "A person decides."} if body["tool"] == "explain" else {"ok": True})
@@ -184,7 +194,7 @@ async def test_the_opening_comes_first_and_says_it_is_an_ai() -> None:
         attending = asyncio.create_task(officer.attend(session))
         await until(lambda: len(said(session)) == 2)
         attending.cancel()
-        assert said(session)[0] == LINES["fa"].opening.format(platform="WingoBingo")
+        assert said(session)[0] == LINES["fa"].opening.format(platform="WingoBingo", recording="این تماس ضبط نمی‌شه")
     assert "هوش مصنوعی" in LINES["fa"].opening and "DOCUMENT_FRONT" in model.shown[0]
 
 
@@ -235,6 +245,61 @@ async def test_it_stops_when_the_api_has_ended_the_call_or_is_gone() -> None:
         assert await officer.attend(session) == "PROVIDER_FAILURE"
 
 
+# ---- A recorded call
+
+
+async def test_the_opening_says_that_the_call_is_recorded() -> None:
+    kyc = Kyc()
+    kyc.recorded = True
+    async with call(kyc, Model()) as (officer, _):
+        assert LINES["fa"].recorded in officer.line("opening") and LINES["fa"].not_recorded not in officer.line("opening")
+
+
+@asynccontextmanager
+async def written(kyc: Kyc) -> AsyncIterator[AgentSession[None]]:
+    async with kyc.api() as api, call(kyc, Model("روی صفحه بنویسید.")) as (_, session):
+        transcript = Transcript(api)
+        session.on("conversation_item_added", transcript.heard)
+        yield session
+        await transcript.close()
+
+
+async def test_both_sides_are_written_down_without_numbers() -> None:
+    kyc = Kyc()
+    async with written(kyc) as session:
+        await session.run(user_input="شمارهٔ ملیم صفر صفر یک دو سه چهار پنج هست")
+    assert [(said["speaker"], said["text"]) for said in kyc.lines] == [("user", "شمارهٔ ملیم ••• هست"), ("officer", "روی صفحه بنویسید.")]
+    for said_line in kyc.lines:
+        assert datetime.fromisoformat(said_line["started_at"]) <= datetime.fromisoformat(said_line["ended_at"])
+        assert set(said_line) == {"speaker", "started_at", "ended_at", "text"}
+
+
+async def test_a_line_is_sent_again_after_trouble_and_dropped_when_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transcript_module, "AGAIN_AFTER", 0)
+    for trouble, arrived in [([503, 500], 2), ([500, 500, 500], 1), ([409], 1), ([401], 1)]:
+        kyc = Kyc()
+        kyc.trouble = trouble
+        async with written(kyc) as session:
+            await session.run(user_input="سلام")
+        assert len(kyc.lines) == arrived
+
+
+async def test_an_api_that_hangs_does_not_hold_up_the_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transcript_module, "LAST_WORDS", 0.05)
+    monkeypatch.setattr(transcript_module, "AGAIN_AFTER", 60)
+    kyc = Kyc()
+    async with asyncio.timeout(5), written(kyc) as session:
+        kyc.trouble = [500]
+        await session.run(user_input="سلام")
+
+
+def test_a_line_has_the_times_of_the_voice() -> None:
+    message = llm.ChatMessage(role="user", content=["سلام", "خوبید؟"], transcript_confidence=1.2, metrics={"started_speaking_at": 1000.5, "stopped_speaking_at": 1002.0})
+    assert line(message) == {"speaker": "user", "started_at": "1970-01-01T00:16:40.500000+00:00", "ended_at": "1970-01-01T00:16:42+00:00", "text": "سلام خوبید؟", "confidence": 1.0}
+    assert line(llm.ChatMessage(role="user", content=[" "])) is None
+    assert line(llm.ChatMessage(role="system", content=["secret"])) is None
+
+
 # ---- Words and configuration
 
 
@@ -246,6 +311,7 @@ def test_text_for_the_voice() -> None:
 def test_every_language_is_complete() -> None:
     assert set(LINES) == set(VOICES) == {"fa", "ar", "en", "fr"}
     for lines in LINES.values():
+        assert lines.recorded != lines.not_recorded and "{recording}" in lines.opening
         assert "{platform}" in lines.opening and "{platform}" in lines.finished
 
 

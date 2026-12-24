@@ -44,6 +44,9 @@ export function Journey(): ReactNode {
     (err: unknown) => setFailure(asFailure(err)),
   ), [api, suggest]);
   useEffect(() => { void refresh(); }, [refresh]);
+  // What the user was shown about recording is out of date. The next question has the new text.
+  const outdated = call.note === "changed";
+  useEffect(() => { if (outdated) void refresh(); }, [outdated, refresh]);
 
   // While others are at work the page keeps itself up to date.
   const waiting = view !== null && !view.current_step && !FINAL.includes(view.status);
@@ -64,7 +67,7 @@ export function Journey(): ReactNode {
   if (step && Step) {
     return (
       <Frame platform={platform.name} progress={{ done: view.steps.filter((s) => s.done).length, total: view.steps.length }} side={<StepList view={view} current={step.id} />}>
-        <CallBar call={call} offered={view.call_available} video={view.call_video} camera={Step === PhotoStep} />
+        <CallBar call={call} offered={view.call_available} video={view.call_video} recording={view.call_recording} camera={Step === PhotoStep} />
         <Step key={step.id} view={view} step={step} next={refresh} />
         <Help platform={platform} />
       </Frame>
@@ -83,7 +86,7 @@ export function Journey(): ReactNode {
   return (
     <Screen platform={platform.name} mark="wait" title={t("sent.title")} text={t("sent.text", names)} actions={<>{back(true)}<Help platform={platform} /></>}>
       {/* The officer still says goodbye after the last step. */}
-      {call.phase === "off" ? null : <CallBar call={call} offered={false} video={view.call_video} camera={false} />}
+      {call.phase === "off" ? null : <CallBar call={call} offered={false} video={view.call_video} recording={null} camera={false} />}
       <dl className="rounded-xl bg-raise px-4 py-3">
         <dt className="text-sm text-soft">{t("sent.reference")}</dt>
         <dd className="font-mono text-sm break-all"><bdi dir="ltr">{view.case_id}</bdi></dd>

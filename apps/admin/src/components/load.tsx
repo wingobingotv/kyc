@@ -41,8 +41,8 @@ export function Failure({ failure, retry }: { failure: ApiFailure | null; retry?
 export const Code = ({ children }: { children: ReactNode }): ReactNode => <bdi dir="ltr" className="font-mono text-[0.92em] break-all">{children}</bdi>;
 
 const TONE: Record<string, string> = {
-  APPROVED: "text-main", PASSED: "text-main", SENT: "text-main",
-  UNDER_REVIEW: "text-warn", NEEDS_REVIEW: "text-warn", RESUBMISSION_REQUIRED: "text-warn", RETRY: "text-warn",
+  APPROVED: "text-main", PASSED: "text-main", SENT: "text-main", COMPLETED: "text-main",
+  UNDER_REVIEW: "text-warn", NEEDS_REVIEW: "text-warn", RESUBMISSION_REQUIRED: "text-warn", RETRY: "text-warn", PARTIAL: "text-warn",
   REJECTED: "text-bad", TECHNICAL_ERROR: "text-bad", DEAD: "text-bad", FAILED: "text-bad",
 };
 export const Status = ({ value, children }: { value: string; children: ReactNode }): ReactNode => <span className={`font-semibold ${TONE[value] ?? "text-soft"}`}>{children}</span>;

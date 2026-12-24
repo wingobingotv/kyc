@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import { useAction, useApi } from "@kyc/ui/api";
 import { Button, DataTable, Field, Notice, Title } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
@@ -8,6 +8,7 @@ import type { AuditEntry, CaseSummary, Page, Review, SupportRequest, TimelineEnt
 import { Actions } from "./Actions";
 import { Files } from "./Files";
 import { Code, Failure, Status, useLoad } from "./load";
+import { Recordings } from "./Recordings";
 import { useMe, usePageTitle } from "./Shell";
 
 const Panel = ({ title, children }: { title: string; children: ReactNode }): ReactNode => (
@@ -97,6 +98,7 @@ export function CaseReview({ id }: { id: string }): ReactNode {
               ]}
             />
           </Panel>
+          <Calls c={review} />
           <History items={review.timeline} />
         </>
       ) : null}
@@ -153,17 +155,31 @@ function Notes({ c, onDone }: { c: Review; onDone: () => void }): ReactNode {
   );
 }
 
-function History({ items }: { items: TimelineEntry[] }): ReactNode {
-  const { t, code, date } = useI18n();
+/** An entry of the timeline in words: what happened, and more about it. */
+function useEntry(): { what: (e: TimelineEntry) => string; detail: (e: TimelineEntry) => string } {
+  const { code } = useI18n();
   /** A change of status is named after the status it led to. */
-  const what = (e: TimelineEntry): string => {
+  const what = useCallback((e: TimelineEntry): string => {
     const [, status] = e.type.split("verification.");
     return status ? code("status", status === "started" ? "IN_PROGRESS" : status.toUpperCase()) : code("event", e.type);
-  };
-  const detail = ({ data }: TimelineEntry): string => [
-    data.step ? code("step", data.step) : null, data.status ? code("stepStatus", data.status) : null, data.code ? code("code", data.code) : null,
+  }, [code]);
+  const detail = useCallback(({ type, data }: TimelineEntry): string => [
+    data.step ? code("step", data.step) : null, data.status ? code(type.startsWith("recording.") ? "recording" : "stepStatus", data.status) : null, data.error ? code("recordingError", data.error) : null, data.code ? code("code", data.code) : null,
     ...(data.steps ?? []).map((s) => code("step", s)), data.reason_code ? (code("why", data.reason_code) === data.reason_code ? code("reason", data.reason_code) : code("why", data.reason_code)) : null,
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean).join(" · "), [code]);
+  return { what, detail };
+}
+
+function Calls({ c }: { c: Review }): ReactNode {
+  const { t } = useI18n();
+  const { what, detail } = useEntry();
+  const describe = useCallback((e: TimelineEntry) => [what(e), detail(e)].filter(Boolean).join(": "), [detail, what]);
+  return <Panel title={t("recordings")}><Recordings caseId={c.case_id} timeline={c.timeline} describe={describe} /></Panel>;
+}
+
+function History({ items }: { items: TimelineEntry[] }): ReactNode {
+  const { t, code, date } = useI18n();
+  const { what, detail } = useEntry();
   return (
     <Panel title={t("history")}>
       <DataTable

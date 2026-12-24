@@ -47,13 +47,15 @@ interface Facts {
   documents: string[];
   documentDays: number;
   faceDays: number;
+  /** Null when the user did not agree to a recording of this call. */
+  recording: { days: number; transcript: boolean } | null;
 }
 
 export function explain(topic: Topic, f: Facts): string {
   return {
     why: `${f.platform} has to know who its customers are. That is a legal duty, and it also protects accounts from being used by someone else.`,
     documents: `Accepted documents: ${f.documents.map((d) => d.toLowerCase().replaceAll("_", " ")).join(", ")}. It must be the original, valid and the user's own.`,
-    privacy: `Photos and details are stored encrypted. Only authorised reviewers of ${f.platform} open them, and each view is recorded. Documents are kept for ${f.documentDays} days and face photos for ${f.faceDays} days after the decision. This call is not recorded. The full notice is on the screen of the first step.`,
+    privacy: `Photos and details are stored encrypted. Only authorised reviewers of ${f.platform} open them, and each view is recorded. Documents are kept for ${f.documentDays} days and face photos for ${f.faceDays} days after the decision. ${f.recording ? `The user agreed that this call is recorded${f.recording.transcript ? " and written down" : ""}. That is kept for ${f.recording.days} days after the case ends. The user's own camera is not part of it.` : "This call is not recorded."} The full notice is on the screen of the first step.`,
     face_check: "A reviewer compares the face photo with the photo on the document. It is optional: without it, a person arranges another way.",
     duration: "The steps on the screen usually take a few minutes. How long the review takes depends on the reviewers; no time can be promised.",
     result: `A person at ${f.platform} reviews everything and decides. Neither the officer nor this call can say or influence the result. The user is told by ${f.platform}.`,

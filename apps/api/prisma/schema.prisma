@@ -55,6 +55,17 @@ enum CallStatus {
   FAILED
 }
 
+/// Of a recording and of each of its files. PARTIAL is only for a whole recording.
+enum RecordingStatus {
+  STARTING
+  RECORDING
+  FINALIZING
+  COMPLETED
+  PARTIAL
+  FAILED
+  DELETED
+}
+
 enum DeliveryStatus {
   QUEUED
   SENT
@@ -103,6 +114,7 @@ model Tenant {
   admins    Admin[]
   endpoints WebhookEndpoint[]
   calls     CallSettings?
+  recording RecordingSettings?
 
   @@map("tenants")
 }
@@ -122,6 +134,23 @@ model CallSettings {
   tenant                Tenant   @relation(fields: [tenantId], references: [id])
 
   @@map("call_settings")
+}
+
+/// What a platform records of calls. Off until someone decides otherwise.
+model RecordingSettings {
+  tenantId      String  @id @map("tenant_id") @db.Uuid
+  /// off, audio (both voices) or video (also the officer's face). Never the user's camera.
+  mode          String  @default("off")
+  /// Without the user's consent, or when recording fails, there is no call. The steps on the screen go on.
+  required      Boolean @default(false)
+  transcript    Boolean @default(false)
+  /// Of the picture: standard or low.
+  quality       String  @default("standard")
+  /// Counted from the end of the case.
+  retentionDays Int     @default(90) @map("retention_days")
+  tenant        Tenant  @relation(fields: [tenantId], references: [id])
+
+  @@map("recording_settings")
 }
 
 model TenantKey {
@@ -210,6 +239,8 @@ model Case {
   reasonCode         String     @map("reason_code")
   language           String
   callMode           String     @map("call_mode")
+  /// The platform can keep recording out of a single case. It cannot switch it on against its settings.
+  recordCalls      Boolean          @default(true) @map("record_calls")
   mandatory          Boolean    @default(true)
   redirectAfterLogin Boolean    @default(true) @map("redirect_after_login")
   restrictionLevel   String     @map("restriction_level")
@@ -236,6 +267,7 @@ model Case {
   invitations     Invitation[]
   support         SupportRequest[]
   calls           Call[]
+  recordings      Recording[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, dueAt])
@@ -398,11 +430,105 @@ model Call {
   faceSeconds Int        @default(0) @map("face_seconds")
   case        Case       @relation(fields: [tenantId, caseId], references: [tenantId, id])
   session     Session    @relation(fields: [tenantId, sessionId], references: [tenantId, id])
+  recording   Recording?
 
   @@unique([tenantId, id])
   @@index([caseId, createdAt])
   @@index([status, expiresAt])
   @@map("calls")
+}
+
+/// Exists only when the user agreed to it. Holds what was agreed, whatever the settings say later.
+model Recording {
+  id            String           @id @db.Uuid
+  tenantId      String           @map("tenant_id") @db.Uuid
+  caseId        String           @map("case_id") @db.Uuid
+  callId        String           @map("call_id") @db.Uuid
+  mode          String
+  required      Boolean
+  transcript    Boolean
+  quality       String
+  retentionDays Int              @map("retention_days")
+  status        RecordingStatus  @default(STARTING)
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt    DateTime?        @map("finished_at") @db.Timestamptz(3)
+  deleteAfter   DateTime?        @map("delete_after") @db.Timestamptz(3)
+  deletedAt     DateTime?        @map("deleted_at") @db.Timestamptz(3)
+  case          Case             @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  call          Call             @relation(fields: [tenantId, callId], references: [tenantId, id])
+  parts         RecordingPart[]
+  lines         TranscriptLine[]
+  access        RecordingAccess[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, callId])
+  @@index([caseId])
+  @@index([status])
+  @@index([deleteAfter])
+  @@map("recordings")
+}
+
+/// One file: the call, or one showing of the officer's face. After a failure the next try is a new one.
+model RecordingPart {
+  id            String          @id @db.Uuid
+  tenantId      String          @map("tenant_id") @db.Uuid
+  recordingId   String          @map("recording_id") @db.Uuid
+  /// CALL or FACE.
+  kind          String
+  room          String
+  status        RecordingStatus @default(STARTING)
+  egressId      String?         @map("egress_id")
+  error         String?
+  /// The moment of the first sound, to line the files up with each other and with the transcript.
+  startedAt     DateTime?       @map("started_at") @db.Timestamptz(3)
+  durationMs    Int?            @map("duration_ms")
+  sizeBytes     Int?            @map("size_bytes")
+  /// Hash of the file as the recorder wrote it, before encryption.
+  sha256        String?
+  /// How many encrypted pieces it is stored in.
+  pieces        Int?
+  attempts      Int             @default(0)
+  nextAttemptAt DateTime        @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  recording     Recording       @relation(fields: [tenantId, recordingId], references: [tenantId, id])
+
+  @@index([recordingId])
+  @@index([status, nextAttemptAt])
+  @@map("recording_parts")
+}
+
+model TranscriptLine {
+  id          String    @id @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  recordingId String    @map("recording_id") @db.Uuid
+  /// user or officer.
+  speaker     String
+  startedAt   DateTime  @map("started_at") @db.Timestamptz(3)
+  endedAt     DateTime  @map("ended_at") @db.Timestamptz(3)
+  textEnc     Bytes     @map("text_enc")
+  /// What the speech service said. Null for the officer, whose words are known.
+  confidence  Float?
+  stepType    String?   @map("step_type")
+  recording   Recording @relation(fields: [tenantId, recordingId], references: [tenantId, id])
+
+  @@index([recordingId, startedAt])
+  @@map("transcript_lines")
+}
+
+/// Who opened a recording, why, and until when.
+model RecordingAccess {
+  id          String    @id @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  recordingId String    @map("recording_id") @db.Uuid
+  adminId     String    @map("admin_id") @db.Uuid
+  reason      String
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  recording   Recording @relation(fields: [tenantId, recordingId], references: [tenantId, id])
+  admin       Admin     @relation(fields: [tenantId, adminId], references: [tenantId, id])
+
+  @@index([recordingId, adminId, expiresAt])
+  @@map("recording_access")
 }
 
 model AuthGrant {
@@ -597,6 +723,7 @@ model Admin {
   sessions     AdminSession[]
   notes        AdminNote[]
   access       EvidenceAccess[]
+  recordings   RecordingAccess[]
 
   @@unique([tenantId, id])
   @@map("admins")

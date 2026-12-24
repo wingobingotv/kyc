@@ -198,9 +198,11 @@ paths:
   /me/call:
     post:
       summary: Start a voice call with the AI officer. A call that is still open is replaced
-      description: Possible when `call_available` in `/me/verification` is true. At most ten in 24 hours, and 20 minutes each or less. The steps on the screen never depend on it.
+      description: >-
+        Possible when `call_available` in `/me/verification` is true. At most ten in 24 hours, and 20 minutes each or less. The steps on the screen never depend on it.
+        When `call_recording` there is not null, the user is asked about it. An answer to other terms than the current ones is refused with RECORDING_CHANGED, and no recording where one is required with RECORDING_REQUIRED.
       security: [{ userSession: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [consent, language], properties: { consent: { type: boolean, const: true, description: Speech goes to an outside speech service }, language: { $ref: "#/components/schemas/Language" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [consent, language], properties: { consent: { type: boolean, const: true, description: Speech goes to an outside speech service }, language: { $ref: "#/components/schemas/Language" }, recording: { type: [string, "null"], maxLength: 64, default: null, description: "`call_recording.terms`, when the user agreed to exactly that. Otherwise null, and nothing is recorded" } } } } } }
       responses: { "201": { description: "Address and ticket for the media server. The ticket allows the microphone and nothing else, and works for 10 minutes", content: { application/json: { schema: { type: object, required: [url, token], properties: { url: { type: string, format: uri }, token: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /me/call/end:
     post: { summary: Hang up. Also fine when no call is open, security: [{ userSession: [] }], responses: { "204": { description: Ended }, default: { $ref: "#/components/responses/Error" } } }
@@ -217,7 +219,7 @@ paths:
     get:
       summary: Which step is open and what helps with it. No personal data
       security: [{ officerCall: [] }]
-      responses: { "200": { description: Situation, content: { application/json: { schema: { type: object, required: [language, platform, ends_at, open, step, steps_left, face], properties: { face: { type: [object, "null"], description: The face that should be shown now, required: [number, ends_at], properties: { number: { type: integer }, ends_at: { type: string, format: date-time } } }, language: { $ref: "#/components/schemas/Language" }, platform: { type: string }, ends_at: { type: string, format: date-time }, open: { type: boolean, description: False when the user has nothing left to do }, step: { type: [object, "null"], required: [type, instruction, problem, attempts_left], properties: { type: { $ref: "#/components/schemas/StepType" }, instruction: { type: string }, problem: { type: [string, "null"] }, attempts_left: { type: integer } } }, steps_left: { type: integer } } } } } }, default: { $ref: "#/components/responses/Error" } }
+      responses: { "200": { description: Situation, content: { application/json: { schema: { type: object, required: [language, platform, ends_at, recorded, transcript, open, step, steps_left, face], properties: { recorded: { type: boolean, description: The user agreed to a recording }, transcript: { type: boolean, description: What is said is to be sent to /officer/transcript }, face: { type: [object, "null"], description: The face that should be shown now, required: [number, ends_at], properties: { number: { type: integer }, ends_at: { type: string, format: date-time } } }, language: { $ref: "#/components/schemas/Language" }, platform: { type: string }, ends_at: { type: string, format: date-time }, open: { type: boolean, description: False when the user has nothing left to do }, step: { type: [object, "null"], required: [type, instruction, problem, attempts_left], properties: { type: { $ref: "#/components/schemas/StepType" }, instruction: { type: string }, problem: { type: [string, "null"] }, attempts_left: { type: integer } } }, steps_left: { type: integer } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /officer/call/joined:
     post: { summary: The officer is in the room, security: [{ officerCall: [] }], responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } } }
   /officer/call/left:
@@ -243,6 +245,12 @@ paths:
       security: [{ officerCall: [] }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [tool], properties: { tool: { type: string, enum: [get_current_step, explain, request_human_support, end_call] }, topic: { type: string, enum: [why, documents, privacy, face_check, duration, result, decline, safety], description: "Required for `explain`, otherwise not allowed" }, kind: { type: string, enum: [HELP, HUMAN_ALTERNATIVE, PRIVATE_CONCERN], description: "Required for `request_human_support`, otherwise not allowed" } } } } } }
       responses: { "200": { description: Result for the model }, default: { $ref: "#/components/responses/Error" } }
+  /officer/transcript:
+    post:
+      summary: What was said, a line at a time. Refused when the user did not agree to it. Numbers of four digits or more are left out before anything is stored
+      security: [{ officerCall: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [lines], properties: { lines: { type: array, minItems: 1, maxItems: 20, items: { type: object, required: [speaker, started_at, ended_at, text], properties: { speaker: { type: string, enum: [user, officer] }, started_at: { type: string, format: date-time }, ended_at: { type: string, format: date-time }, text: { type: string, maxLength: 4000 }, confidence: { type: number, minimum: 0, maximum: 1 } } } } } } } } }
+      responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
 
   # ---- Reviewers
   /admin/sign-in:
@@ -283,12 +291,79 @@ paths:
       responses: { "201": { description: Link, content: { application/json: { schema: { type: object, required: [url, expires_at], properties: { url: { type: string, format: uri }, expires_at: { type: string, format: date-time } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /evidence-content/{token}:
     get: { summary: The picture, drawn again from its pixels, security: [{ adminSession: [] }], responses: { "200": { description: Picture, content: { image/jpeg: { schema: { type: string, format: binary } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /verification-cases/{caseId}/recordings:
+    get:
+      summary: The recorded calls of a case, with the state and hash of each file. Not what is in them
+      security: [{ adminSession: [] }]
+      responses:
+        "200":
+          description: Recordings, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, status, mode, transcript, lines, language, started_at, ended_at, delete_after, parts]
+                  properties:
+                    id: { type: string }
+                    status: { $ref: "#/components/schemas/RecordingStatus" }
+                    mode: { type: string, enum: [audio, video] }
+                    transcript: { type: boolean }
+                    lines: { type: integer }
+                    language: { $ref: "#/components/schemas/Language" }
+                    started_at: { type: string, format: date-time }
+                    ended_at: { type: [string, "null"], format: date-time }
+                    delete_after: { type: [string, "null"], format: date-time, description: Known once the case has ended }
+                    parts:
+                      type: array
+                      description: One file for the call, the user on the left channel and the officer on the right, and one for each showing of the officer's face. After an interruption there is another
+                      items:
+                        type: object
+                        required: [id, kind, status, error, started_at, duration_ms, size_bytes, sha256]
+                        properties:
+                          id: { type: string }
+                          kind: { type: string, enum: [CALL, FACE] }
+                          status: { $ref: "#/components/schemas/RecordingStatus" }
+                          error: { type: [string, "null"] }
+                          started_at: { type: [string, "null"], format: date-time, description: "The moment of the first sound, to line the files up with each other and with the transcript" }
+                          duration_ms: { type: [integer, "null"] }
+                          size_bytes: { type: [integer, "null"] }
+                          sha256: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+  /recordings/{recordingId}/access:
+    post:
+      summary: Open a recording and its transcript for 30 minutes, for this administrator only. The reason is recorded
+      security: [{ adminSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 5, maxLength: 200 } } } } } }
+      responses: { "201": { description: Open, content: { application/json: { schema: { type: object, required: [expires_at], properties: { expires_at: { type: string, format: date-time } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /recordings/{recordingId}/transcript:
+    get:
+      summary: What was said, in order. The recording has to be open
+      security: [{ adminSession: [] }]
+      responses: { "200": { description: Transcript, content: { application/json: { schema: { type: object, required: [lines], properties: { lines: { type: array, items: { type: object, required: [speaker, started_at, ended_at, text, confidence, step], properties: { speaker: { type: string, enum: [user, officer] }, started_at: { type: string, format: date-time }, ended_at: { type: string, format: date-time }, text: { type: string }, confidence: { type: [number, "null"] }, step: { type: [string, "null"] } } } } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /recordings/{recordingId}/parts/{partId}:
+    get:
+      summary: One file, for a player. The recording has to be open
+      description: One `Range` is understood. Every piece is decrypted and checked on its way out; a changed one breaks the answer off.
+      security: [{ adminSession: [] }]
+      responses: { "200": { description: The whole file, content: { video/mp4: { schema: { type: string, format: binary } }, audio/mp4: { schema: { type: string, format: binary } } } }, "206": { description: The part that was asked for }, default: { $ref: "#/components/responses/Error" } }
   /admin/webhook-deliveries:
     get: { summary: The latest 100 deliveries, security: [{ adminSession: [] }], responses: { "200": { description: Deliveries }, default: { $ref: "#/components/responses/Error" } } }
   /admin/webhook-deliveries/{deliveryId}/redeliver:
     post: { summary: Send one again with the same event id, security: [{ adminSession: [] }], responses: { "202": { description: Queued }, default: { $ref: "#/components/responses/Error" } } }
   /keys:
     get: { summary: Public keys for checking our webhooks, security: [], responses: { "200": { description: Keys, content: { application/json: { schema: { type: array, items: { type: object, required: [key_id, public_key], properties: { key_id: { type: string }, public_key: { type: string, description: PEM } } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+
+webhooks:
+  event:
+    post:
+      summary: Sent to the platform's address, signed, and again until it answers 2xx
+      description: >-
+        A change of the case's status, for example `verification.approved`, or `recording.completed` and `recording.failed` with two more fields.
+        `status` and `case_version` are the case's current ones in every event. A receiver keeps the highest version.
+      requestBody: { content: { application/json: { schema: { type: object, required: [id, type, version, occurred_at, tenant, data], properties: { id: { type: string }, type: { type: string }, version: { type: integer }, occurred_at: { type: string, format: date-time }, tenant: { type: string }, data: { type: object, required: [case_id, external_user_id, status, case_version], properties: { case_id: { type: string }, external_user_id: { type: string }, status: { $ref: "#/components/schemas/CaseStatus" }, case_version: { type: integer }, recording_id: { type: string }, recording_status: { type: string, enum: [COMPLETED, PARTIAL, FAILED] } } } } } } } }
+      responses: { "200": { description: Received } }
 
 components:
   securitySchemes:
@@ -317,13 +392,14 @@ components:
                 properties:
                   code:
                     type: string
-                    enum: [CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CONSENT_REQUIRED, DATE_INVALID, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RATE_LIMITED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
+                    enum: [ACCESS_EXPIRED, CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CONSENT_REQUIRED, DATE_INVALID, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RANGE_INVALID, RATE_LIMITED, RECORDING_CHANGED, RECORDING_REQUIRED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, TRANSCRIPT_NOT_AGREED, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
                   message: { type: string }
                   request_id: { type: string }
                   details: { type: array, items: { type: object } }
   schemas:
     Code: { type: string, pattern: "^[A-Z][A-Z0-9_]{1,63}$" }
     Language: { type: string, enum: [fa-IR, ar, en, fr] }
+    RecordingStatus: { type: string, enum: [STARTING, RECORDING, FINALIZING, COMPLETED, PARTIAL, FAILED, DELETED], description: "COMPLETED only after every file was stored and read back. PARTIAL: something is missing" }
     CaseStatus: { type: string, enum: [REQUIRED, INVITED, IN_PROGRESS, SUBMITTED, PROCESSING, UNDER_REVIEW, RESUBMISSION_REQUIRED, APPROVED, REJECTED, EXPIRED, CANCELLED, TECHNICAL_ERROR] }
     StepType: { type: string, enum: [WELCOME, DEVICE_CHECK, DOCUMENT_SELECTION, DOCUMENT_FRONT, DOCUMENT_BACK, DOCUMENT_ANALYSIS, PASSIVE_LIVENESS, FACE_MATCHING, EVIDENCE_VALIDATION] }
     StepStatus: { type: string, enum: [PENDING, ACTIVE, CAPTURED, CHECKING, PASSED, RETRY, NEEDS_REVIEW, NOT_APPLICABLE] }
@@ -337,6 +413,7 @@ components:
         workflow_id: { type: string, maxLength: 64 }
         language: { $ref: "#/components/schemas/Language" }
         call_mode: { type: string, enum: [video, voice, hybrid, guided], default: guided, description: "The others offer a call beside the steps on the screen. In a video call the officer has a face; in a hybrid call the user may switch it on and off. Each has to be switched on for the platform, otherwise the answer is 422 WORKFLOW_UNSUPPORTED" }
+        record_calls: { type: boolean, default: true, description: "False keeps recording out of this case, whatever the platform's settings say. True does not switch it on: the settings decide, and then the user" }
         required_steps: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Code" }, description: "Steps you rely on. 422 when the workflow does not have one of them" }
         due_at: { type: string, format: date-time }
         contact: { type: object, properties: { email: { type: string, format: email } } }

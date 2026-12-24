@@ -1,4 +1,4 @@
-import { AccessToken, AgentDispatchClient, RoomServiceClient, TrackSource } from "livekit-server-sdk";
+import { AccessToken, AgentDispatchClient, EgressClient, EgressStatus, EncodedFileType, RoomServiceClient, StartEgressRequest, TrackSource } from "livekit-server-sdk";
 
 /** Must match agent_name in apps/agent/kyc_officer/__main__.py. */
 const OFFICER = "kyc-officer";
@@ -20,6 +20,25 @@ export interface CallRooms {
    */
   openFace(room: string): Promise<void>;
   faceToken(room: string, who: FaceGuest): Promise<string>;
+  /** Starts the recorder, which works on the server: what happens to the user's browser makes no difference to it. Returns the recorder's id. */
+  record(room: string, what: RecordingOrder): Promise<string>;
+  /** Null when the media server no longer knows this recorder. */
+  recorder(id: string): Promise<RecorderState | null>;
+  stopRecorder(id: string): Promise<void>;
+  /** Whether a recorder is really in the room. Null when there is no such room. */
+  isRecorded(room: string): Promise<boolean | null>;
+}
+export interface RecordingOrder {
+  /** The call: the user on the left channel, the officer on the right. The face: its sound, with or without its picture. */
+  source: "call" | "face" | "face-sound";
+  file: string;
+  quality: string;
+}
+export interface RecorderState {
+  state: "starting" | "running" | "ending" | "done" | "failed";
+  startedAt: Date | null;
+  durationMs: number;
+  sizeBytes: number;
 }
 /** `face` is the outside provider: it sends, and receives nothing. The other two only watch. */
 export type FaceGuest = "user" | "officer" | "face";
@@ -31,10 +50,41 @@ export interface LiveKitSettings {
   apiSecret: string;
 }
 
+const STATES: Record<EgressStatus, RecorderState["state"]> = {
+  [EgressStatus.EGRESS_STARTING]: "starting", [EgressStatus.EGRESS_ACTIVE]: "running", [EgressStatus.EGRESS_ENDING]: "ending", [EgressStatus.EGRESS_COMPLETE]: "done",
+  // The longest time was reached. The file is good up to there.
+  [EgressStatus.EGRESS_LIMIT_REACHED]: "done", [EgressStatus.EGRESS_FAILED]: "failed", [EgressStatus.EGRESS_ABORTED]: "failed",
+};
+/** Enum values of LiveKit's protocol that the SDK does not export: AudioChannel and ParticipantInfo.Kind. */
+const LEFT = 1;
+const RIGHT = 2;
+const AGENT = 4;
+const SOUND = { audioBitrate: 96, audioFrequency: 48_000 };
+const QUALITY: Record<string, object> = {
+  standard: { width: 1280, height: 720, framerate: 30, videoBitrate: 1500, ...SOUND },
+  low: { width: 640, height: 360, framerate: 24, videoBitrate: 500, ...SOUND },
+};
+
+export function recordingRequest(room: string, { source, file, quality }: RecordingOrder): StartEgressRequest {
+  return new StartEgressRequest({
+    roomName: room,
+    source: {
+      case: "media",
+      value: source === "call"
+        ? { audio: { routes: [{ match: { case: "participantIdentity", value: "user" }, channel: LEFT }, { match: { case: "participantKind", value: AGENT }, channel: RIGHT }] } }
+        : { audio: { routes: [{ match: { case: "participantIdentity", value: "face" } }] }, ...(source === "face" ? { video: { case: "participantVideo", value: { identity: "face" } } } : {}) },
+    },
+    encoding: { case: "advanced", value: QUALITY[quality] ?? QUALITY.standard! },
+    // Without the manifest: it would be a second file, with the names of the room and its guests.
+    outputs: [{ config: { case: "file", value: { fileType: EncodedFileType.MP4, filepath: file, disableManifest: true } } }],
+  });
+}
+
 export function liveKitRooms(settings: LiveKitSettings): CallRooms {
   const options = { requestTimeout: 5 };
   const dispatch = new AgentDispatchClient(settings.url, settings.apiKey, settings.apiSecret, options);
   const rooms = new RoomServiceClient(settings.url, settings.apiKey, settings.apiSecret, options);
+  const recorders = new EgressClient(settings.url, settings.apiKey, settings.apiSecret, options);
   return {
     publicUrl: settings.publicUrl,
     // The server is told not to make rooms by itself (`auto_create: false`), so an old ticket cannot reopen a closed one.
@@ -55,5 +105,14 @@ export function liveKitRooms(settings: LiveKitSettings): CallRooms {
       token.addGrant({ roomJoin: true, room, canSubscribe: who !== "face", canPublish: who === "face", canPublishData: false, canUpdateOwnMetadata: false });
       return token.toJwt();
     },
+    record: async (room, what) => (await recorders.startEgress(recordingRequest(room, what))).egressId,
+    recorder: async (id) => {
+      const info = (await recorders.listEgress({ egressId: id })).find((e) => e.egressId === id);
+      if (!info) return null;
+      const file = info.fileResults[0];
+      return { state: STATES[info.status], startedAt: file?.startedAt ? new Date(Number(file.startedAt / 1_000_000n)) : null, durationMs: Number((file?.duration ?? 0n) / 1_000_000n), sizeBytes: Number(file?.size ?? 0n) };
+    },
+    stopRecorder: async (id) => void (await recorders.stopEgress(id)),
+    isRecorded: async (room) => (await rooms.listRooms([room]))[0]?.activeRecording ?? null,
   };
 }

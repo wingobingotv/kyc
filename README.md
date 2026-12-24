@@ -14,6 +14,7 @@ An independent identity check that any platform can use through a signed API. A 
 | `docs/phase-1.md` | What Phase 1 delivered, what is missing, and why it differs from the plan |
 | `docs/phase-2.md` | The same for Phase 2, the voice calls |
 | `docs/phase-3.md` | The same for Phase 3, the video calls |
+| `docs/phase-4.md` | The same for Phase 4, the recordings |
 | `docs/phase-0/` | Research, architecture, threat model and roadmap, as approved |
 
 ## Checks
@@ -229,6 +230,71 @@ The officer gets a face. Voice calls must work first. The face comes from LiveAv
 
 **Off again:** `--modes guided,voice` for one platform, at once. For everything: empty `OFFICER_FACE` in `.env`, then `docker compose up -d`.
 
+## Recording calls
+
+Optional. Voice calls must work first. A call is recorded only when the platform wants it **and** this user has agreed for this call.
+
+**Before real users:** a lawyer's approval of the consent text and of the number of days. Docker Compose must be 2.20 or newer (`docker compose version`). The recorder needs at least 4 CPUs and 4 GB of memory of its own (LiveKit's figure). On a smaller server it may refuse to record, or disturb the calls.
+
+1. **Settings.** Look first:
+   ```bash
+   grep -E '^(COMPOSE_PROFILES|CALL_RECORDING)=' .env; nproc; free -g | head -2
+   ```
+   In `.env`, change the line `COMPOSE_PROFILES=calls` to the first line below, and change or add the second. Both are needed: with only one of them recordings fail, or the media server does not start.
+   ```
+   COMPOSE_PROFILES=calls,recording
+   CALL_RECORDING=on
+   ```
+
+2. **Start.** This restarts the media server, so running calls end.
+   ```bash
+   docker compose up -d --build
+   docker compose ps -a
+   ```
+   Expected: `redis` and `egress` are `healthy`, `recordings-folder` is `Exited (0)`, and `rtc` is `healthy` again. The image of the recorder is large (1.3 GB), so the first start takes a while. If `egress` is not healthy, read `docker compose logs egress`.
+
+3. **Switch it on for one platform.**
+   ```bash
+   docker compose exec api node dist/cli.js tenant:recording --slug simulator --mode video --transcript yes
+   ```
+   Expected: `Recording settings saved.`, the settings, and no line that begins with `Nothing is recorded yet`.
+
+4. **Record a call.** On the test platform enter a *new* user id and choose the call `hybrid` (or `voice`, without LiveAvatar).
+   1. Start the call. The page asks first. Press **I agree, record and start the call**. After some seconds a red sign says **Recording**.
+   2. Talk for a minute, show the assistant for a while, and finish one step.
+   3. Kill the browser instead of ending the call. This is the test that matters.
+   4. After a few minutes open the case on the reviewers' site, section **Recorded calls**. The status is **Complete and verified**. Press **Open**, then **Play**.
+   5. Check: both voices are there; the picture appears at the right time and its lips fit; the marked sentence is the one you hear; a click on a sentence goes there.
+   6. Make a second call with **Start without a recording**. No new entry may appear.
+   7. Look whether an unencrypted file was left. Expected: `total 0`.
+      ```bash
+      docker compose exec worker ls -l /recordings
+      ```
+
+| What happens | Where to look |
+|---|---|
+| The page does not ask about recording | Step 3, and `CALL_RECORDING` in `.env` |
+| "The recording is not working right now" | `docker compose logs egress`: often too few CPUs. `docker compose logs worker \| grep recorder` |
+| **Failed** or **Parts are missing** | The case's timeline names the reason |
+| The recording stays at **Being saved** | `docker compose logs worker \| grep 'recording not saved'`. It is tried again for some hours |
+
+**Settings of a platform,** all with `tenant:recording --slug …`. Without an option it only shows them. A change counts from the next call.
+
+| Option | Meaning | At first |
+|---|---|---|
+| `--mode off\|audio\|video` | Nothing; both voices; also the assistant's picture | `off` |
+| `--required yes\|no` | `yes`: without a recording there is no call. The steps on the screen always work | `no` |
+| `--transcript yes\|no` | Also write down what is said | `no` |
+| `--quality standard\|low` | Picture 1280×720, or 640×360 | `standard` |
+| `--retention-days` | Days after the end of the case (1 to 3650). Without a decision at most 30 | 90 |
+
+A platform can leave out a single case with `record_calls: false`.
+
+**Off again:** `tenant:recording --slug … --mode off` for one platform, at once. For everything: `COMPOSE_PROFILES=calls` and an empty `CALL_RECORDING` in `.env`. First wait until no case says **Being saved**, then:
+```bash
+docker compose --profile recording rm -sf egress redis recordings-folder && docker compose up -d
+```
+
 ## Connecting a real platform
 
 The platform makes an Ed25519 key pair and keeps the private half. We register the public half with `tenant:create`, `key:add` and `webhook:add` as above. `apps/platform-simulator/src/platform.ts` shows signing, checking our webhooks and comparing the state after an outage.
@@ -236,7 +302,7 @@ The platform makes an Ed25519 key pair and keeps the private half. We register t
 ## Operation
 
 - **Update:** `git pull && docker compose up -d --build`. Migrations run first; the API starts only if they succeed. If they fail, the running version is already stopped, so read `docker compose logs setup` at once.
-- **Backup:** `./infra/backup.sh /path/to/folder`, daily by cron, and copy the folder to another machine. It holds everything except `KYC_MASTER_KEY`, which belongs somewhere else.
+- **Backup:** `./infra/backup.sh /path/to/folder`, daily by cron, and copy the folder to another machine. It holds everything except `KYC_MASTER_KEY`, which belongs somewhere else, and recordings of the last minutes that are not stored yet.
 - **Restore** into an empty installation with the same `.env`:
   ```bash
   docker compose up -d --wait postgres objects

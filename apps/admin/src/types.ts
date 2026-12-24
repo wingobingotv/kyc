@@ -32,7 +32,7 @@ export interface CaseSummary {
 export interface EvidenceItem { id: string; kind: string; sha256: string; version: number; superseded: boolean; deleted: boolean; created_at: string }
 export interface DocumentField { name: string; original: string; normalized: string; source: string; check: string | null }
 export interface SupportRequest { id: string; kind: string; at: string; handled_at: string | null }
-export interface TimelineEntry { type: string; actor: string; data: { step?: string; status?: string; code?: string | null; reason_code?: string; steps?: string[] }; at: string }
+export interface TimelineEntry { type: string; actor: string; data: { step?: string; status?: string; code?: string | null; reason_code?: string; steps?: string[]; error?: string }; at: string }
 /** What only roles that may see personal data receive. */
 export interface Review extends CaseSummary {
   submitted_at: string | null;
@@ -45,6 +45,21 @@ export interface Review extends CaseSummary {
   notes: { by: string; text: string; at: string }[];
   timeline: TimelineEntry[];
 }
+
+export interface RecordingPart { id: string; kind: string; status: string; error: string | null; started_at: string | null; duration_ms: number | null; size_bytes: number | null; sha256: string | null }
+export interface Recording {
+  id: string;
+  status: string;
+  mode: string;
+  transcript: boolean;
+  /** How many lines the transcript has. */
+  lines: number;
+  started_at: string;
+  ended_at: string | null;
+  delete_after: string | null;
+  parts: RecordingPart[];
+}
+export interface SpokenLine { speaker: string; started_at: string; ended_at: string; text: string; confidence: number | null; step: string | null }
 
 export interface AuditEntry { seq: number; at: string; actor_type: string; actor_id: string | null; action: string; target: string; hash: string }
 export interface Delivery { id: string; event_id: string; type: string; case_id: string; status: string; attempts: number; last_status_code: number | null; last_error: string | null; created_at: string; delivered_at: string | null }

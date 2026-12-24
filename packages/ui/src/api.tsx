@@ -13,6 +13,8 @@ export interface Api {
   get: <T>(path: string) => Promise<T>;
   post: <T = null>(path: string, body?: unknown) => Promise<T>;
   image: (url: string) => Promise<Blob>;
+  /** The full address, for a player that loads a file piece by piece. */
+  url: (path: string) => string;
 }
 
 export function createApi(origin: string): Api {
@@ -32,6 +34,7 @@ export function createApi(origin: string): Api {
       }));
     },
     image: async (url) => (await send(url)).blob(),
+    url: (path) => `${origin}/v1${path}`,
   };
 }
 

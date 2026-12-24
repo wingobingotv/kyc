@@ -2,7 +2,7 @@ import { createPublicKey } from "node:crypto";
 import { asPlatform, type App, type Prisma } from "../core/app.js";
 import { TenantCipher, uuid } from "../core/crypto.js";
 import { STANDARD_WORKFLOW } from "../domain/workflow.js";
-import type { CallSettings, Tenant } from "../gen/client.js";
+import type { CallSettings, RecordingSettings, Tenant } from "../gen/client.js";
 
 export interface NewTenant {
   slug: string;
@@ -24,6 +24,7 @@ export function createTenant(app: App, input: NewTenant): Promise<Tenant> {
       },
     });
     await tx.callSettings.create({ data: { tenantId: id } });
+    await tx.recordingSettings.create({ data: { tenantId: id } });
     const workflowId = uuid();
     await tx.workflow.create({ data: { id: workflowId, tenantId: id, key: "standard_identity_verification" } });
     await tx.workflowVersion.create({ data: { id: uuid(), tenantId: id, workflowId, version: 1, definition: STANDARD_WORKFLOW as unknown as Prisma.InputJsonObject } });
@@ -45,6 +46,22 @@ export async function setCallSettings(app: App, slug: string, input: CallSetting
   return asPlatform(app, async (tx) => {
     const { id } = await tx.tenant.findUniqueOrThrow({ where: { slug } });
     return tx.callSettings.update({ where: { tenantId: id }, data: { ...input, ...(input.modes ? { modes: [...new Set(input.modes)] } : {}) } });
+  });
+}
+
+export type RecordingSettingsInput = Partial<Omit<RecordingSettings, "tenantId">>;
+
+/** Holds for calls that start from now on. A recording keeps what its user agreed to. */
+export async function setRecordingSettings(app: App, slug: string, input: RecordingSettingsInput): Promise<RecordingSettings> {
+  if (input.mode && !["off", "audio", "video"].includes(input.mode)) throw new Error("mode: off, audio or video");
+  if (input.quality && !["standard", "low"].includes(input.quality)) throw new Error("quality: standard or low");
+  const days = input.retentionDays;
+  if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= 3650)) throw new Error("retentionDays: a whole number from 1 to 3650");
+  return asPlatform(app, async (tx) => {
+    const { id } = await tx.tenant.findUniqueOrThrow({ where: { slug } });
+    const next = { ...(await tx.recordingSettings.findUniqueOrThrow({ where: { tenantId: id } })), ...input };
+    if (next.mode === "off" && (input.required || input.transcript)) throw new Error("With --mode off nothing can be required or written down");
+    return tx.recordingSettings.update({ where: { tenantId: id }, data: next.mode === "off" ? { ...next, required: false, transcript: false } : next });
   });
 }
 

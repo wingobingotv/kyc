@@ -16,6 +16,8 @@ export interface Config {
   liveKit: { url: string; publicUrl: string; apiKey: string; apiSecret: string } | null;
   /** Whether the officer's service has a provider for its face. */
   faces: boolean;
+  /** Where the recorder leaves its files for the worker. The recorder has the same folder under the same name. Null: nothing can be recorded. */
+  recordingsDir: string | null;
   smtpUrl: string | null;
   mailFrom: string;
 }
@@ -45,6 +47,8 @@ const schema = Joi.object({
   LIVEKIT_API_SECRET: Joi.string().min(32).when("LIVEKIT_PUBLIC_URL", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
   // The officer reads the provider's name and key. Here it only matters that there is one.
   OFFICER_FACE: Joi.string().allow("").default(""),
+  // Set only when the recorder runs as well. See "Recording calls" in README.md.
+  RECORDINGS_DIR: Joi.string().pattern(/^\/[\w/-]+$/).empty(""),
   SMTP_URL: Joi.string().uri({ scheme: ["smtp", "smtps"] }).allow("").optional(),
   MAIL_FROM: Joi.string().default("WingoBingo KYC <no-reply@kyc.wingobingo.tv>"),
 }).unknown(true);
@@ -84,6 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       ? { url: value.LIVEKIT_URL, publicUrl: value.LIVEKIT_PUBLIC_URL, apiKey: value.LIVEKIT_API_KEY, apiSecret: value.LIVEKIT_API_SECRET }
       : null,
     faces: Boolean(value.LIVEKIT_PUBLIC_URL && value.OFFICER_FACE),
+    recordingsDir: (value.LIVEKIT_PUBLIC_URL && value.RECORDINGS_DIR) || null,
     smtpUrl: value.SMTP_URL || null,
     mailFrom: value.MAIL_FROM,
   };
