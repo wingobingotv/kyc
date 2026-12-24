@@ -20,7 +20,8 @@ export async function buildServer(app: App): Promise<Server> {
   // The address of the client as our own nginx saw it. The API port is not reachable any other way.
   server.ext("onRequest", (request, h) => {
     const real = request.headers["x-real-ip"];
-    if (typeof real === "string" && /^[\da-fA-F.:]{3,45}$/.test(real)) request.info.remoteAddress = real;
+    // hapi has only a getter for this, so an assignment throws. An own property takes its place.
+    if (typeof real === "string" && /^[\da-fA-F.:]{3,45}$/.test(real)) Object.defineProperty(request.info, "remoteAddress", { value: real });
     return h.continue;
   });
 

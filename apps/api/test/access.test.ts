@@ -42,6 +42,15 @@ const BODIES: Record<string, unknown> = {
 };
 const fill = (path: string): string => `/v1${path.replace(/\{(\w+)\}/g, (_, name: string) => ids[name]!)}`;
 
+describe("behind nginx", () => {
+  it("answers, and counts each visitor's requests separately", async () => {
+    const ask = async (address: string): Promise<number> => (await w.http("GET", "/v1/keys", { headers: { "x-real-ip": address } })).status;
+    for (let i = 0; i < 10; i++) expect(await ask("203.0.113.9")).toBe(200);
+    expect(await ask("203.0.113.9")).toBe(429);
+    expect(await ask("2001:db8::7")).toBe(200);
+  });
+});
+
 describe("tenant isolation", () => {
   it("answers 404 to another tenant on every route that names something", async () => {
     const admin = await w.admin(b.tenant, "SENIOR_REVIEWER");
