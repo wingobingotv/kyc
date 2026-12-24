@@ -1,7 +1,7 @@
 import { ApiError, cipherFor, forTenant, notFound, publicId, type App, type Tx } from "../core/app.js";
 import { uuid } from "../core/crypto.js";
 import { checkDocument, type DocumentDetails } from "../domain/document.js";
-import { afterFailedTry, BIOMETRIC_STEPS, currentUserStep, readyToSubmit, type StepStatus } from "../domain/workflow.js";
+import { afterFailedTry, BIOMETRIC_STEPS, currentUserStep, isDone, readyToSubmit, type StepStatus } from "../domain/workflow.js";
 import type { Session, Step, Tenant } from "../gen/client.js";
 import { definitionOf, loadCase, lockCase, transition, type FullCase } from "./cases.js";
 import { checkImage, storeObject } from "./evidence.js";
@@ -153,6 +153,12 @@ export async function requestSupport(app: App, user: UserContext, kind: string):
   });
 }
 
+/** A call is offered only after the first step: no microphone before the privacy notice has been accepted. */
+export function callAvailable(app: App, tenant: Tenant, c: FullCase): boolean {
+  return app.rooms !== null && tenant.callModes.includes("voice") && c.callMode === "voice" && c.status === "IN_PROGRESS"
+    && c.steps.some((s) => s.type === "WELCOME" && isDone(s.status)) && currentUserStep(c.steps) !== undefined;
+}
+
 /** Enough for people to recognise their own account, and to notice when it is someone else's. */
 export function accountHint(externalId: string, email: string | null): string {
   if (!email) return externalId.length > 4 ? `•••${externalId.slice(-4)}` : externalId;
@@ -174,6 +180,7 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
       due_at: c.dueAt?.toISOString() ?? null,
       account: accountHint(c.externalUser.externalId, c.externalUser.emailEnc ? cipherFor(app, user.tenant).readText(c.externalUser.emailEnc, `user:${c.externalUserId}:email`) : null),
       platform: { name: user.tenant.name, support_url: user.tenant.supportUrl, return_url: user.session.returnUrl, login_url: user.tenant.loginUrl },
+      call_available: callAvailable(app, user.tenant, c),
       consent_version: CONSENT_VERSION,
       retention_days: { face: user.tenant.selfieRetentionDays, documents: user.tenant.evidenceRetentionDays },
       documents: definitionOf(c).documents,

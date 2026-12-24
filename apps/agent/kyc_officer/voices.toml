@@ -1,0 +1,31 @@
+# One voice for each language and speech service. Azure names: learn.microsoft.com/azure/ai-services/speech-service/language-support
+# `rate` is Azure's speaking speed; 1.0 is normal.
+# An ElevenLabs voice is used only when its id is filled in here. Choose it by listening, with a native speaker.
+
+[fa.azure]
+locale = "fa-IR"
+voice = "fa-IR-DilaraNeural"
+rate = 1.0
+[fa.elevenlabs]
+voice = ""
+
+[ar.azure]
+locale = "ar-SA"
+voice = "ar-SA-ZariyahNeural"
+rate = 1.0
+[ar.elevenlabs]
+voice = ""
+
+[en.azure]
+locale = "en-US"
+voice = "en-US-JennyNeural"
+rate = 1.0
+[en.elevenlabs]
+voice = ""
+
+[fr.azure]
+locale = "fr-FR"
+voice = "fr-FR-DeniseNeural"
+rate = 1.0
+[fr.elevenlabs]
+voice = ""

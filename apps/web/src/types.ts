@@ -22,6 +22,7 @@ export interface Verification {
   document: { country: string; type: string } | null;
   steps: { id: string; type: string; done: boolean }[];
   current_step: CurrentStep | null;
+  call_available: boolean;
 }
 export interface StepProps {
   view: Verification;

@@ -1,0 +1,100 @@
+"""`python -m kyc_officer start`. Waits for calls from the media server; each one runs in its own process."""
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+import httpx2 as httpx
+from livekit import rtc
+from livekit.agents import AgentServer, AgentSession, AutoSubscribe, CloseEvent, ErrorEvent, JobContext, cli, room_io
+
+from .api import CallOver, EndReason, OfficerApi
+from .officer import Officer
+from .providers import ears, mind, settings, voice
+
+log = logging.getLogger("kyc_officer")
+USER_ARRIVES_WITHIN = 60
+
+config = settings()
+server = AgentServer(num_idle_processes=1)
+
+
+async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
+    now = await api.situation()
+    officer = Officer(api, now)
+    session: AgentSession[None] = AgentSession(
+        stt=ears(config, officer.language),
+        llm=mind(config),
+        tts=voice(config, officer.language),
+        # "adaptive" interruptions and the turn detector would send speech to LiveKit's cloud.
+        turn_handling={"turn_detection": "vad", "endpointing": {"min_delay": 0.6, "max_delay": 3.0}, "interruption": {"mode": "vad", "min_duration": 0.5}},
+        user_away_timeout=None,
+    )
+    ended: asyncio.Future[EndReason] = asyncio.get_running_loop().create_future()
+
+    def end(reason: EndReason) -> None:
+        if not ended.done():
+            ended.set_result(reason)
+
+    def failed(event: ErrorEvent) -> None:
+        # Every configured service has failed. A silent officer is worse than none: the user goes on without it.
+        if not getattr(event.error, "recoverable", True):
+            log.error("speech or language service failed: %s", type(getattr(event.error, "error", event.error)).__name__)
+            end("PROVIDER_FAILURE")
+
+    def closed(event: CloseEvent) -> None:
+        end("PROVIDER_FAILURE" if event.error else "USER_LEFT")
+
+    def left(_: rtc.RemoteParticipant) -> None:
+        end("USER_LEFT")
+
+    session.on("error", failed)
+    session.on("close", closed)
+    ctx.room.on("participant_disconnected", left)
+
+    await ctx.connect(auto_subscribe=AutoSubscribe.AUDIO_ONLY)
+    try:
+        await asyncio.wait_for(ctx.wait_for_participant(), USER_ARRIVES_WITHIN)
+    except TimeoutError:
+        return "USER_LEFT"
+    await session.start(
+        officer,
+        room=ctx.room,
+        # Nobody in the room may type to the officer or steer the session, and nothing is recorded.
+        room_options=room_io.RoomOptions(text_input=False, video_input=False, close_on_disconnect=False),
+        session_host=False,
+        record=False,
+    )
+    await api.joined()
+
+    attending = asyncio.create_task(officer.attend(session))
+    either: set[asyncio.Future[Any]] = {attending, ended}
+    try:
+        await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
+        return attending.result() if attending.done() else ended.result()
+    finally:
+        attending.cancel()
+        await session.aclose()
+
+
+@server.rtc_session(agent_name="kyc-officer")
+async def entrypoint(ctx: JobContext) -> None:
+    async with OfficerApi(config.api_origin, json.loads(ctx.job.metadata)["token"]) as api:
+        reason: EndReason | None = "PROVIDER_FAILURE"
+        try:
+            reason = await hold(ctx, api)
+        except CallOver:
+            reason = None
+        finally:
+            log.info("call ended: %s", reason or "by the API")
+            if reason:
+                try:
+                    await asyncio.shield(api.left(reason))
+                except (CallOver, httpx.HTTPError):
+                    pass
+            ctx.shutdown()
+
+
+if __name__ == "__main__":
+    cli.run_app(server)

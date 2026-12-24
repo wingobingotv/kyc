@@ -1,0 +1,141 @@
+"""The officer: four tools, and a watch on the screen."""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterable
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+import httpx2 as httpx
+from livekit import rtc
+from livekit.agents import Agent, AgentSession, ModelSettings, StopResponse, ToolError, function_tool, llm
+
+from .api import CallOver, EndReason, OfficerApi, Situation, Step
+from .prompt import instructions
+from .text import LINES, for_model, for_voice, short
+
+log = logging.getLogger("kyc_officer")
+
+LOOK_EVERY = 1.5
+# The API shuts the officer out at the limit, so the goodbye has to be over by then.
+GOODBYE_TIME = timedelta(seconds=20)
+# About half a minute without the API. By then the officer no longer knows what is on the screen.
+MAX_MISSES = 20
+
+Topic = Literal["why", "documents", "privacy", "face_check", "duration", "result", "decline", "safety"]
+Kind = Literal["HELP", "HUMAN_ALTERNATIVE", "PRIVATE_CONCERN"]
+
+
+def describe(step: Step) -> str:
+    problem = f" The last attempt was not accepted: {step.problem} Attempts left: {step.attempts_left}." if step.problem else ""
+    return f"Step now open on the screen: {step.type}. {step.instruction}{problem}"
+
+
+class Officer(Agent):
+    def __init__(self, api: OfficerApi, now: Situation) -> None:
+        self.language = short(now.language)
+        super().__init__(instructions=instructions(self.language, now.platform))
+        self._api = api
+        self._seen = now.step
+        self._ends_at = now.ends_at
+        self._voice = for_voice(self.language)
+        self._platform = now.platform
+        self._stop = asyncio.Event()
+
+    def line(self, name: Literal["opening", "finished", "time_up", "goodbye"]) -> str:
+        text: str = getattr(LINES[self.language], name)
+        return text.format(platform=self._platform)
+
+    # ---- Text on its way to the model and to the voice
+
+    def llm_node(self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: ModelSettings) -> Any:
+        return Agent.default.llm_node(self, for_model(chat_ctx), tools, model_settings)
+
+    def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings) -> AsyncIterable[rtc.AudioFrame]:
+        async def spoken() -> AsyncIterable[str]:
+            async for part in text:
+                yield part.translate(self._voice)
+
+        return Agent.default.tts_node(self, spoken(), model_settings)
+
+    # ---- Tools. The API checks and records each one.
+
+    async def _use(self, tool: str, **arguments: str) -> dict[str, Any]:
+        try:
+            return await self._api.tool(tool, **arguments)
+        except CallOver:
+            self._stop.set()
+            raise StopResponse from None
+        except httpx.HTTPError:
+            raise ToolError("This is not available at the moment. The user can continue on the screen.") from None
+
+    @function_tool
+    async def get_current_step(self) -> dict[str, Any]:
+        """Which step is open on the user's screen, what to do there, and what was wrong with the last attempt."""
+        return await self._use("get_current_step")
+
+    @function_tool
+    async def explain(self, topic: Topic) -> str:
+        """The approved facts on one topic. Answer from this text only.
+
+        Args:
+            topic: why = why this is asked; documents = which are accepted; privacy = storage and who sees them; face_check = the face photo; duration = how long; result = who decides; decline = stopping or not wanting to; safety = being pressured
+        """
+        return str((await self._use("explain", topic=topic))["text"])
+
+    @function_tool
+    async def request_human_support(self, kind: Kind) -> str:
+        """Ask a person at the platform to contact the user.
+
+        Args:
+            kind: HELP = stuck or wants a person; HUMAN_ALTERNATIVE = cannot or does not want to take photos; PRIVATE_CONCERN = under pressure or afraid
+        """
+        await self._use("request_human_support", kind=kind)
+        return "Requested. A colleague will be in touch. No time can be promised."
+
+    @function_tool
+    async def end_call(self) -> None:
+        """End the call because the user wants to stop."""
+        await self._use("end_call")
+        self._stop.set()
+        raise StopResponse
+
+    # ---- The screen
+
+    async def attend(self, session: AgentSession[None]) -> EndReason | None:
+        """From the opening to the end of the call. None: the API has already ended it."""
+        await session.say(self.line("opening"), allow_interruptions=False)
+        if self._seen:
+            session.generate_reply(instructions=f"{describe(self._seen)} Tell the user in one or two sentences what to do first.")
+        misses = 0
+        while True:
+            try:
+                await asyncio.wait_for(self._stop.wait(), LOOK_EVERY)
+                return await self._leave(session, "goodbye", "OFFICER")
+            except TimeoutError:
+                pass
+            try:
+                now = await self._api.situation()
+                misses = 0
+            except CallOver:
+                return None
+            except httpx.HTTPError:
+                misses += 1
+                if misses >= MAX_MISSES:
+                    return "PROVIDER_FAILURE"
+                continue
+            if now.step is None:
+                return await self._leave(session, "finished", "CASE_FINISHED")
+            if datetime.now(UTC) >= self._ends_at - GOODBYE_TIME:
+                return await self._leave(session, "time_up", "TIME_LIMIT")
+            if now.step != self._seen:
+                moved_on = self._seen is None or now.step.type != self._seen.type
+                self._seen = now.step
+                # Whatever is being said is about a screen that is gone.
+                session.interrupt()
+                session.generate_reply(instructions=f"{describe(now.step)} " + ("The user has just moved on to it. Say so and what to do, in one or two sentences." if moved_on else "Tell the user kindly what to do differently, in one or two sentences."))
+
+    async def _leave(self, session: AgentSession[None], line: Literal["finished", "time_up", "goodbye"], reason: EndReason) -> EndReason:
+        await session.interrupt()
+        await session.say(self.line(line), allow_interruptions=False)
+        return reason

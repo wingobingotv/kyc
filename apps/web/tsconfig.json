@@ -1,1 +1,1 @@
-{ "extends": "../../packages/ui/tsconfig.web.json", "compilerOptions": { "paths": { "@/*": ["./src/*"] } }, "include": ["next-env.d.ts", "src/**/*", ".next/types/**/*.ts"] }
+{ "extends": "../../packages/ui/tsconfig.web.json", "compilerOptions": { "paths": { "@/*": ["./src/*"] } }, "include": ["next-env.d.ts", "src/**/*", "test/**/*", "vitest.config.ts", ".next/types/**/*.ts"] }

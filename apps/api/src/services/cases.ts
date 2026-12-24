@@ -81,7 +81,7 @@ export interface CreateCaseInput {
 
 export async function createCase(app: App, tx: Tx, tenant: Tenant, input: CreateCaseInput, actor: Actor): Promise<{ created: boolean; case: FullCase }> {
   if (input.due_at && input.due_at <= app.now()) throw new ApiError(400, "VALIDATION_FAILED", "due_at is in the past.");
-  if (input.call_mode !== "guided") throw new ApiError(422, "WORKFLOW_UNSUPPORTED", `Call mode ${input.call_mode} is not available yet.`);
+  if (input.call_mode !== "guided" && !(input.call_mode === "voice" && app.rooms && tenant.callModes.includes("voice"))) throw new ApiError(422, "WORKFLOW_UNSUPPORTED", `Call mode ${input.call_mode} is not available yet.`);
   const workflow = await tx.workflow.findUnique({
     where: { tenantId_key: { tenantId: tenant.id, key: input.workflow_id } }, include: { versions: { orderBy: { version: "desc" }, take: 1 } },
   });

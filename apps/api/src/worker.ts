@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { bootstrap } from "./bootstrap.js";
+import { endStaleCalls } from "./services/calls.js";
 import { cleanUp, deleteExpiredEvidence, deliverWebhooks, expireCases, processCases, queueReminders, sendNotifications } from "./services/worker.js";
 
 const app = bootstrap("kyc-worker");
@@ -28,6 +29,7 @@ while (running) {
     await attempt("reminders", () => queueReminders(app));
     await attempt("retention", () => deleteExpiredEvidence(app));
     await attempt("cleanup", () => cleanUp(app));
+    await attempt("calls", () => endStaleCalls(app));
   }
   // Read by the container health check: a worker that hangs stops touching this file.
   writeFileSync("/tmp/worker-alive", String(Date.now()));

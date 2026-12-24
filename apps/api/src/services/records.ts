@@ -1,8 +1,9 @@
 import { sha256Hex, uuid } from "../core/crypto.js";
 import { type App, type Prisma, type Tx } from "../core/app.js";
+import type { ActorType } from "../domain/workflow.js";
 
 export interface Actor {
-  type: "platform" | "user" | "admin" | "engine";
+  type: ActorType;
   id: string | null;
 }
 export const ENGINE: Actor = { type: "engine", id: null };

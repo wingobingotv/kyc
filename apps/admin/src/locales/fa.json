@@ -153,6 +153,8 @@
   "history.actor": "توسط",
   "event.step.finished": "ارسال مرحله",
   "event.support.requested": "درخواست کمک",
+  "event.call.started": "شروع تماس صوتی",
+  "event.call.ended": "پایان تماس صوتی",
   "actor.platform": "پلتفرم",
   "actor.user": "کاربر",
   "actor.admin": "کارشناس",

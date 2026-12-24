@@ -13,6 +13,7 @@ export interface Config {
   webOrigin: string;
   adminOrigin: string;
   s3: { endpoint?: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string } | null;
+  liveKit: { url: string; publicUrl: string; apiKey: string; apiSecret: string } | null;
   smtpUrl: string | null;
   mailFrom: string;
 }
@@ -35,6 +36,11 @@ const schema = Joi.object({
   S3_BUCKET: Joi.string().required(),
   S3_ACCESS_KEY_ID: Joi.string().required(),
   S3_SECRET_ACCESS_KEY: Joi.string().required(),
+  // Calls need all of these. With LIVEKIT_PUBLIC_URL empty there are no calls.
+  LIVEKIT_PUBLIC_URL: Joi.string().uri({ scheme: ["wss", "ws"] }).empty(""),
+  LIVEKIT_URL: Joi.string().uri({ scheme: ["http", "https"] }).when("LIVEKIT_PUBLIC_URL", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
+  LIVEKIT_API_KEY: Joi.string().when("LIVEKIT_PUBLIC_URL", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
+  LIVEKIT_API_SECRET: Joi.string().min(32).when("LIVEKIT_PUBLIC_URL", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
   SMTP_URL: Joi.string().uri({ scheme: ["smtp", "smtps"] }).allow("").optional(),
   MAIL_FROM: Joi.string().default("WingoBingo KYC <no-reply@kyc.wingobingo.tv>"),
 }).unknown(true);
@@ -48,6 +54,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     for (const name of ["API_ORIGIN", "WEB_ORIGIN", "ADMIN_ORIGIN"]) {
       if (!value[name].startsWith("https://")) throw new Error(`Invalid configuration: ${name} must be https`);
     }
+    if (value.LIVEKIT_PUBLIC_URL && !value.LIVEKIT_PUBLIC_URL.startsWith("wss://")) throw new Error("Invalid configuration: LIVEKIT_PUBLIC_URL must be wss");
   }
   const signingKey = createPrivateKey(Buffer.from(value.KYC_SIGNING_PRIVATE_KEY, "base64"));
   if (signingKey.asymmetricKeyType !== "ed25519") throw new Error("Invalid configuration: KYC_SIGNING_PRIVATE_KEY must be Ed25519");
@@ -69,6 +76,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       accessKeyId: value.S3_ACCESS_KEY_ID,
       secretAccessKey: value.S3_SECRET_ACCESS_KEY,
     },
+    liveKit: value.LIVEKIT_PUBLIC_URL
+      ? { url: value.LIVEKIT_URL, publicUrl: value.LIVEKIT_PUBLIC_URL, apiKey: value.LIVEKIT_API_KEY, apiSecret: value.LIVEKIT_API_SECRET }
+      : null,
     smtpUrl: value.SMTP_URL || null,
     mailFrom: value.MAIL_FROM,
   };

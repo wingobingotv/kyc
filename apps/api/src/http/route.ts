@@ -1,10 +1,11 @@
 import type { Request, ResponseToolkit, ResponseObject, Server } from "@hapi/hapi";
 import Joi from "joi";
-import { ApiError, asPlatform, forTenant, type App, type Prisma } from "../core/app.js";
+import { ApiError, asPlatform, forTenant, notFound, type App, type Prisma } from "../core/app.js";
 import { sha256Hex } from "../core/crypto.js";
 import { INBOUND, MAX_SKEW_SECONDS, readSignatureHeaders, verifySignature } from "../core/signing.js";
-import type { Admin, AdminRole, Session, Tenant } from "../gen/client.js";
+import type { Admin, AdminRole, Call, Session, Tenant } from "../gen/client.js";
 import { findAdmin } from "../services/admins.js";
+import { findOfficer } from "../services/calls.js";
 import type { Actor } from "../services/records.js";
 import { findUserSession } from "../services/sessions.js";
 import { limiter } from "./rateLimit.js";
@@ -12,12 +13,13 @@ import { limiter } from "./rateLimit.js";
 export const USER_COOKIE = "__Host-kyc_session";
 export const ADMIN_COOKIE = "__Host-kyc_admin";
 
-export type Access = "platform" | "user" | "admin" | "public";
+export type Access = "platform" | "user" | "admin" | "officer" | "public";
 /** Who is calling. The tenant always comes from the credential, never from the request. */
 export type Caller =
   | { kind: "platform"; tenant: Tenant; actor: Actor }
   | { kind: "admin"; tenant: Tenant; actor: Actor; admin: Admin }
   | { kind: "user"; tenant: Tenant; actor: Actor; session: Session }
+  | { kind: "officer"; tenant: Tenant; actor: Actor; session: Session; call: Call }
   | { kind: "public" };
 export type TenantCaller = Exclude<Caller, { kind: "public" }>;
 
@@ -84,6 +86,11 @@ async function identify(app: App, request: Request, access: Access[], raw: Buffe
       checkOrigin(request, app.config.webOrigin);
       return { kind: "user", ...found, actor: { type: "user", id: null } };
     }
+  }
+  if (access.includes("officer")) {
+    const token = /^Bearer ([\w-]{43})$/.exec(String(request.headers.authorization))?.[1];
+    const found = token ? await findOfficer(app, token) : null;
+    if (found) return { kind: "officer", ...found, actor: { type: "officer", id: null } };
   }
   if (access.includes("public")) return { kind: "public" };
   throw access.includes("platform") && !access.includes("admin")
@@ -156,13 +163,17 @@ export function register(app: App, server: Server, specs: RouteSpec[]): void {
       options: spec.method === "POST" ? { payload: { parse: false, output: "data", maxBytes: spec.binary ?? 64 * 1024 } } : {},
       handler: async (request: Request, h: ResponseToolkit): Promise<ResponseObject> => {
         const raw = Buffer.isBuffer(request.payload) ? request.payload : Buffer.alloc(0);
-        limit(`ip:${request.info.remoteAddress}`, 600);
+        // The officer calls from inside our own network. nginx adds this header to everything from outside.
+        if (spec.access.includes("officer") && request.headers["x-real-ip"]) throw notFound();
+        // All officers share one address, inside our own network. They are limited per call below.
+        if (!spec.access.includes("officer")) limit(`ip:${request.info.remoteAddress}`, 600);
         const caller = await identify(app, request, spec.access, raw);
         if (caller.kind === "public") {
           limit(`public:${spec.path}:${request.info.remoteAddress}`, 10);
           if (spec.only) checkOrigin(request, spec.only === "web" ? app.config.webOrigin : app.config.adminOrigin);
         }
         if (caller.kind === "platform") limit(`tenant:${caller.tenant.id}`, 600);
+        if (caller.kind === "officer") limit(`call:${caller.call.id}`, 120);
         if (caller.kind === "user") limit(`session:${caller.session.id}`, 120);
         if (caller.kind === "admin") {
           limit(`admin:${caller.admin.id}`, 240);

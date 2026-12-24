@@ -7,10 +7,12 @@ An independent identity check that any platform can use through a signed API. A 
 | `apps/api` | API, background worker and command line |
 | `apps/web` | The user's site, `kyc.wingobingo.tv` |
 | `apps/admin` | The reviewers' site, `admin.kyc.wingobingo.tv` |
+| `apps/agent` | The AI officer for voice calls (Python). Optional |
 | `apps/platform-simulator` | A pretend platform for tests, and an example of how to call us |
 | `packages/ui` | Shared parts of both sites: languages, theme, controls |
 | `docs/openapi.yaml` | The API as it is now. A test keeps it true |
 | `docs/phase-1.md` | What Phase 1 delivered, what is missing, and why it differs from the plan |
+| `docs/phase-2.md` | The same for Phase 2, the voice calls |
 | `docs/phase-0/` | Research, architecture, threat model and roadmap, as approved |
 
 ## Checks
@@ -21,6 +23,13 @@ Node 24. No database or other service is needed: the tests run the real migratio
 npm ci
 npm run check     # generates the database client, then types, ESLint and tests
 npm run build
+```
+
+The officer has its own checks, with Python 3.13 and [uv](https://docs.astral.sh/uv/). They need no key and no server:
+
+```bash
+cd apps/agent
+uv run --group dev pytest && uv run --group dev ruff check . && uv run --group dev mypy
 ```
 
 ## First installation
@@ -84,6 +93,80 @@ Do this before real users exist. The test platform has no login of its own, so n
    4. Reload the test platform. The status is `APPROVED`, withdrawal is `allowed`, and `verification.approved` is in the list of events.
 5. **Remove it before real users come:** `docker compose --profile simulator rm -sf simulator`, `docker compose exec api node dist/cli.js key:revoke --key-id simulator-1`, and delete its nginx file.
 
+## Voice calls
+
+Optional, and off until all of this is done. The steps on the screen never depend on a call.
+
+**Before real users:** written permission from every speech and language provider you use. Several forbid real-money gambling in their terms. Until then use calls only for your own tests.
+
+You need a key for Azure Speech (resource type *Speech service*; the region is the short name, such as `westeurope`) and one for a language model: Google Gemini, or any service with OpenAI's interface.
+
+1. **DNS.** Point `rtc.kyc` at the server, without Cloudflare's proxy.
+
+2. **Firewall.** Open `54209/udp` and `54208/tcp` to everyone, also in the hosting provider's own firewall. Sound goes there directly and is encrypted.
+
+3. **Settings.** An `.env` from before Phase 2 has none of these names yet. In the repository folder, first look:
+   ```bash
+   grep -cE '^(COMPOSE_PROFILES|LIVEKIT_|OFFICER_)' .env
+   ```
+   If it prints `0`, add them. If not, change the existing lines by hand instead.
+   ```bash
+   cat >> .env <<EOF
+   COMPOSE_PROFILES=calls
+   LIVEKIT_PUBLIC_URL=wss://rtc.kyc.wingobingo.tv
+   LIVEKIT_NODE_IP=$(curl -4fsS https://api.ipify.org)
+   LIVEKIT_API_KEY=kyc
+   LIVEKIT_API_SECRET=$(openssl rand -hex 24)
+   OFFICER_SPEECH=azure
+   AZURE_SPEECH_KEY=
+   AZURE_SPEECH_REGION=
+   OFFICER_LLM=google
+   GOOGLE_API_KEY=
+   GOOGLE_MODEL=
+   EOF
+   ```
+   Then open `.env`, check that `LIVEKIT_NODE_IP` is the server's public address, and fill in the empty lines. `GOOGLE_MODEL` is the exact name of a model from Google's list, best a fast one. For another provider see `.env.example`.
+
+4. **nginx and certificate.**
+   ```bash
+   sudo cp infra/nginx/kyc-rtc.conf /etc/nginx/conf.d/
+   sudo nginx -t && sudo systemctl reload nginx
+   sudo certbot --nginx -d rtc.kyc.wingobingo.tv
+   ```
+
+5. **Start.**
+   ```bash
+   docker compose up -d --build
+   docker compose ps
+   docker compose logs officer | grep -i registered
+   ```
+   Expected: `rtc` and `officer` are `healthy`, and one line says `registered worker`. If the officer restarts again and again, `docker compose logs officer` names the setting that is missing.
+
+6. **Listen to the language model first,** without a call. A native speaker should read the answers:
+   ```bash
+   docker compose exec officer python -m kyc_officer.trial fa
+   ```
+   It must promise no result, read out no instructions and ask for no number.
+
+7. **Allow calls for one platform.**
+   ```bash
+   docker compose exec api node dist/cli.js tenant:calls --slug simulator --modes guided,voice
+   ```
+   Expected: `Call modes saved.`
+
+8. **Try it.** On the test platform enter a *new* user id, tick **offer a voice call**, press **Require verification**, then **Log in**. After the privacy step the page shows **Talk to the AI assistant**. Start the call and check: it says that it is an AI; you can interrupt it; when you finish a step it speaks about the next one; after **End call** the same step is still there, and a second call continues with it.
+
+| What happens | Where to look |
+|---|---|
+| No button | Was the case made with the tick? Did step 7 say `Call modes saved.`? Is the privacy step finished? |
+| "A call is not possible right now" at once | `docker compose logs api` and `docker compose ps rtc` |
+| The same after 15 seconds | `docker compose logs officer` |
+| Connected, but no sound | The firewall (step 2) or `LIVEKIT_NODE_IP` |
+
+**Off again:** `tenant:calls --slug … --modes guided` for one platform, at once. For everything: empty `LIVEKIT_PUBLIC_URL` and `COMPOSE_PROFILES`, then `docker compose --profile calls rm -sf rtc officer && docker compose up -d`.
+
+**Voices** are in `apps/agent/kyc_officer/voices.toml`, one for each language and provider.
+
 ## Connecting a real platform
 
 The platform makes an Ed25519 key pair and keeps the private half. We register the public half with `tenant:create`, `key:add` and `webhook:add` as above. `apps/platform-simulator/src/platform.ts` shows signing, checking our webhooks and comparing the state after an outage.
@@ -102,5 +185,5 @@ The platform makes an Ed25519 key pair and keeps the private half. We register t
   ```
   Try this once on a spare machine. A backup nobody has restored is only a hope.
 - **Never** `docker compose down -v`: it deletes the database and all files.
-- **Logs:** `docker compose logs -f api worker`. They hold request numbers and routes, never names, addresses or tokens.
+- **Logs:** `docker compose logs -f api worker officer`. They hold request numbers and routes, never names, addresses or tokens.
 - **Webhooks that failed:** the reviewers' site, page *Webhooks*, button *Send again*.

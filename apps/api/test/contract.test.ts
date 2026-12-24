@@ -8,7 +8,7 @@ import { World } from "./harness.js";
 interface Schema { $ref?: string; type?: string; required?: string[]; properties?: Record<string, Schema>; items?: Schema; enum?: string[] }
 interface Operation { security: Record<string, never[]>[]; parameters?: { name: string }[]; requestBody?: { $ref?: string; content?: Record<string, { schema: Schema }> }; responses: Record<string, { $ref?: string; content?: Record<string, { schema: Schema }> }> }
 const doc = parse(readFileSync(new URL("../../../docs/openapi.yaml", import.meta.url), "utf8")) as { paths: Record<string, Record<string, Operation>>; components: unknown };
-const SCHEME: Record<string, string> = { platform: "signedRequest", admin: "adminSession", user: "userSession" };
+const SCHEME: Record<string, string> = { platform: "signedRequest", admin: "adminSession", user: "userSession", officer: "officerCall" };
 
 /** Follows a reference inside the document. A broken one throws. */
 function resolve<T extends { $ref?: string }>(node: T): T {
@@ -71,7 +71,7 @@ describe("docs/openapi.yaml", () => {
   it("lists every error code in the source", () => {
     const src = new URL("../src/", import.meta.url);
     const text = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !f.startsWith("gen")).map((f) => readFileSync(new URL(f, src), "utf8")).join("\n");
-    const used = new Set([...text.matchAll(/ApiError\(\d+, "([A-Z_]+)"/g)].map((m) => m[1]!).concat("FILE_TOO_LARGE", "INTERNAL_ERROR"));
+    const used = new Set([...text.matchAll(/ApiError\(\w+, "([A-Z_]+)"/g)].map((m) => m[1]!).concat("FILE_TOO_LARGE", "INTERNAL_ERROR"));
     const error = resolve(doc.paths["/keys"]!.get!.responses.default!).content!["application/json"]!.schema;
     expect([...error.properties!.error!.properties!.code!.enum!].sort()).toEqual([...used].sort());
   });

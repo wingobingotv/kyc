@@ -30,6 +30,12 @@ export function createTenant(app: App, input: NewTenant): Promise<Tenant> {
   });
 }
 
+/** Taking "voice" away also ends the offer for cases that are open already; they continue on the screen. */
+export async function setCallModes(app: App, slug: string, modes: string[]): Promise<void> {
+  if (modes.some((m) => !["guided", "voice"].includes(m)) || !modes.includes("guided")) throw new Error("modes: guided, or guided,voice");
+  await asPlatform(app, (tx) => tx.tenant.update({ where: { slug }, data: { callModes: [...new Set(modes)] } }));
+}
+
 export async function addTenantKey(app: App, slug: string, keyId: string, publicKeyPem: string): Promise<void> {
   if (!/^[\w-]{1,64}$/.test(keyId)) throw new Error("key id: letters, digits, _ and -");
   const key = createPublicKey(publicKeyPem);

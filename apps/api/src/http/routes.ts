@@ -3,8 +3,10 @@ import Joi from "joi";
 import { asPlatform, forTenant, notFound, publicId, readId, type App } from "../core/app.js";
 import { sha256 } from "../core/crypto.js";
 import type { DocumentDetails } from "../domain/document.js";
+import { OFFICER_TOOLS, SUPPORT_KINDS, TOPICS } from "../domain/officer.js";
 import { OPEN_STATUSES } from "../domain/workflow.js";
 import { addNote, handleSupport, MAY, queue, redeliver, reviewView, signIn, signOut, type QueueQuery } from "../services/admins.js";
+import * as calls from "../services/calls.js";
 import { cancelCase, caseView, createCase, decide, extendCase, loadCase, requestResubmission, statusView, type CreateCaseInput } from "../services/cases.js";
 import { evidenceView, grantAccess, MAX_UPLOAD_BYTES, readObject, renderForReview, useAccess } from "../services/evidence.js";
 import * as journey from "../services/journey.js";
@@ -32,6 +34,10 @@ function tenantOf(caller: Caller): TenantCaller {
 }
 function userOf(caller: Caller): Extract<Caller, { kind: "user" }> {
   if (caller.kind !== "user") throw notFound();
+  return caller;
+}
+function officerOf(caller: Caller): Extract<Caller, { kind: "officer" }> {
+  if (caller.kind !== "officer") throw notFound();
   return caller;
 }
 function adminOf(caller: Caller): Extract<Caller, { kind: "admin" }> {
@@ -250,11 +256,53 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
     define<{ kind: string }>({
-      method: "POST", path: "/me/support-requests", access: ["user"], body: Joi.object({ kind: Joi.string().valid("HELP", "HUMAN_ALTERNATIVE", "PRIVATE_CONCERN").required() }),
+      method: "POST", path: "/me/support-requests", access: ["user"], body: Joi.object({ kind: Joi.string().valid(...SUPPORT_KINDS).required() }),
       handler: async ({ caller, body }) => {
         await journey.requestSupport(app, userOf(caller), body.kind);
         return { status: 202, body: {} };
       },
+    }),
+
+    // ---- The voice call: the user's side
+    define<{ language: string }>({
+      method: "POST", path: "/me/call", access: ["user"], body: Joi.object({ consent: Joi.boolean().valid(true).required(), language: language.required() }),
+      handler: async ({ caller, body }) => ({ status: 201, body: await calls.startCall(app, userOf(caller), body.language) }),
+    }),
+    define({
+      method: "POST", path: "/me/call/end", access: ["user"],
+      handler: async ({ caller }) => {
+        await calls.hangUp(app, userOf(caller));
+        return { status: 204 };
+      },
+    }),
+
+    // ---- The voice call: the AI officer. Its credential opens these four routes and nothing else.
+    define({
+      method: "GET", path: "/officer/call", access: ["officer"],
+      handler: async ({ caller }) => ({ status: 200, body: await calls.officerView(app, officerOf(caller)) }),
+    }),
+    define({
+      method: "POST", path: "/officer/call/joined", access: ["officer"],
+      handler: async ({ caller }) => {
+        await calls.officerJoined(app, officerOf(caller));
+        return { status: 204 };
+      },
+    }),
+    define<{ reason: calls.EndReason }>({
+      method: "POST", path: "/officer/call/left", access: ["officer"], body: Joi.object({ reason: Joi.string().valid(...calls.END_REASONS).required() }),
+      handler: async ({ caller, body }) => {
+        await calls.officerLeft(app, officerOf(caller), body.reason);
+        return { status: 204 };
+      },
+    }),
+    define<calls.ToolCall>({
+      method: "POST", path: "/officer/tools", access: ["officer"],
+      body: Joi.object({
+        tool: Joi.string().valid(...OFFICER_TOOLS).required(),
+        topic: Joi.string().valid(...TOPICS).when("tool", { is: "explain", then: Joi.required(), otherwise: Joi.forbidden() }),
+        kind: Joi.string().valid(...SUPPORT_KINDS).when("tool", { is: "request_human_support", then: Joi.required(), otherwise: Joi.forbidden() }),
+      }),
+      handler: async ({ caller, body }) => ({ status: 200, body: await calls.useTool(app, officerOf(caller), body) }),
     }),
 
     // ---- Reviewers

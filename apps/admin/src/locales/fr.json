@@ -153,6 +153,8 @@
   "history.actor": "Par",
   "event.step.finished": "Étape envoyée",
   "event.support.requested": "Aide demandée",
+  "event.call.started": "Appel vocal commencé",
+  "event.call.ended": "Appel vocal terminé",
   "actor.platform": "Plateforme",
   "actor.user": "Utilisateur",
   "actor.admin": "Vérificateur",

@@ -195,6 +195,36 @@ paths:
       security: [{ userSession: [] }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [kind], properties: { kind: { type: string, enum: [HELP, HUMAN_ALTERNATIVE, PRIVATE_CONCERN] } } } } } }
       responses: { "202": { description: Reviewers will see it }, default: { $ref: "#/components/responses/Error" } }
+  /me/call:
+    post:
+      summary: Start a voice call with the AI officer. A call that is still open is replaced
+      description: Possible when `call_available` in `/me/verification` is true. At most ten in 24 hours and 20 minutes each. The steps on the screen never depend on it.
+      security: [{ userSession: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [consent, language], properties: { consent: { type: boolean, const: true, description: Speech goes to an outside speech service }, language: { $ref: "#/components/schemas/Language" } } } } } }
+      responses: { "201": { description: "Address and ticket for the media server. The ticket allows the microphone and nothing else, and works for 10 minutes", content: { application/json: { schema: { type: object, required: [url, token], properties: { url: { type: string, format: uri }, token: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /me/call/end:
+    post: { summary: Hang up. Also fine when no call is open, security: [{ userSession: [] }], responses: { "204": { description: Ended }, default: { $ref: "#/components/responses/Error" } } }
+
+  # ---- The AI officer. Internal: nginx does not pass these on from outside
+  /officer/call:
+    get:
+      summary: Which step is open and what helps with it. No personal data
+      security: [{ officerCall: [] }]
+      responses: { "200": { description: Situation, content: { application/json: { schema: { type: object, required: [language, platform, ends_at, open, step, steps_left], properties: { language: { $ref: "#/components/schemas/Language" }, platform: { type: string }, ends_at: { type: string, format: date-time }, open: { type: boolean, description: False when the user has nothing left to do }, step: { type: [object, "null"], required: [type, instruction, problem, attempts_left], properties: { type: { $ref: "#/components/schemas/StepType" }, instruction: { type: string }, problem: { type: [string, "null"] }, attempts_left: { type: integer } } }, steps_left: { type: integer } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /officer/call/joined:
+    post: { summary: The officer is in the room, security: [{ officerCall: [] }], responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } } }
+  /officer/call/left:
+    post:
+      summary: The officer ends the call. Its credential stops working
+      security: [{ officerCall: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, enum: [USER, USER_LEFT, OFFICER, CASE_FINISHED, TIME_LIMIT, PROVIDER_FAILURE] } } } } } }
+      responses: { "204": { description: Ended }, default: { $ref: "#/components/responses/Error" } }
+  /officer/tools:
+    post:
+      summary: The only four things the language model can do. None of them changes a step or the case. Every use is audited
+      security: [{ officerCall: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [tool], properties: { tool: { type: string, enum: [get_current_step, explain, request_human_support, end_call] }, topic: { type: string, enum: [why, documents, privacy, face_check, duration, result, decline, safety], description: "Required for `explain`, otherwise not allowed" }, kind: { type: string, enum: [HELP, HUMAN_ALTERNATIVE, PRIVATE_CONCERN], description: "Required for `request_human_support`, otherwise not allowed" } } } } } }
+      responses: { "200": { description: Result for the model }, default: { $ref: "#/components/responses/Error" } }
 
   # ---- Reviewers
   /admin/sign-in:
@@ -247,6 +277,7 @@ components:
     signedRequest: { type: apiKey, in: header, name: X-WB-Signature, description: "Ed25519, together with X-WB-Key-Id, X-WB-Timestamp and X-WB-Nonce" }
     userSession: { type: apiKey, in: cookie, name: __Host-kyc_session, description: "POST also needs the site's exact Origin and `X-KYC-CSRF: 1`" }
     adminSession: { type: apiKey, in: cookie, name: __Host-kyc_admin, description: "POST also needs the admin site's exact Origin and `X-KYC-CSRF: 1`" }
+    officerCall: { type: http, scheme: bearer, description: "Made for one call, given only to the officer. It dies with the call or with the user's session" }
   requestBodies:
     Decision:
       required: true
@@ -268,7 +299,7 @@ components:
                 properties:
                   code:
                     type: string
-                    enum: [CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CONSENT_REQUIRED, DATE_INVALID, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RATE_LIMITED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, VALIDATION_FAILED, VERSION_CONFLICT, WORKFLOW_UNSUPPORTED]
+                    enum: [CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CONSENT_REQUIRED, DATE_INVALID, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RATE_LIMITED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, VALIDATION_FAILED, VERSION_CONFLICT, WORKFLOW_UNSUPPORTED]
                   message: { type: string }
                   request_id: { type: string }
                   details: { type: array, items: { type: object } }
@@ -287,7 +318,7 @@ components:
         reason_code: { $ref: "#/components/schemas/Code" }
         workflow_id: { type: string, maxLength: 64 }
         language: { $ref: "#/components/schemas/Language" }
-        call_mode: { type: string, enum: [video, voice, guided], default: guided, description: "Only guided is available; the others answer 422 WORKFLOW_UNSUPPORTED" }
+        call_mode: { type: string, enum: [video, voice, guided], default: guided, description: "voice offers a call beside the steps on the screen; it has to be switched on for the platform. Otherwise, and for video, the answer is 422 WORKFLOW_UNSUPPORTED" }
         required_steps: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Code" }, description: "Steps you rely on. 422 when the workflow does not have one of them" }
         due_at: { type: string, format: date-time }
         contact: { type: object, properties: { email: { type: string, format: email } } }

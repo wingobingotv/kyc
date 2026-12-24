@@ -18,7 +18,7 @@
 |---|---|---|
 | Browser uploads to storage with a signed URL | Through the API | The file is checked and encrypted before anything is stored |
 | Reviewers get a signed storage URL | A link to our API: one view, 60 s, only for that reviewer | A storage URL could be passed on, and the stored file is encrypted |
-| RabbitMQ and Redis | PostgreSQL queues; request limits per process | Nothing in this phase needs them. Redis comes with calls (Phase 2), RabbitMQ with engines (Phase 5) |
+| RabbitMQ and Redis | PostgreSQL queues; request limits per process | Nothing in this phase needs them. Redis comes with recording (Phase 4), RabbitMQ with engines (Phase 5) |
 | Grant in the address | In the part after `#` | Browsers send that part to no server, so it is in no log |
 | Cookie `SameSite=Lax`, CSRF token | `SameSite=Strict`, exact Origin and a custom header | Stricter, with nothing to store |
 | Three languages | Four | French is used by the other WingoBingo products |

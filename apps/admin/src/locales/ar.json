@@ -153,6 +153,8 @@
   "history.actor": "بواسطة",
   "event.step.finished": "إرسال خطوة",
   "event.support.requested": "طلب مساعدة",
+  "event.call.started": "بدء مكالمة صوتية",
+  "event.call.ended": "انتهاء المكالمة الصوتية",
   "actor.platform": "المنصة",
   "actor.user": "المستخدم",
   "actor.admin": "المراجع",

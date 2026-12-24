@@ -10,8 +10,11 @@ export type CaseStatus =
 export type StepStatus =
   | "PENDING" | "ACTIVE" | "CAPTURED" | "CHECKING" | "PASSED" | "RETRY" | "NEEDS_REVIEW" | "NOT_APPLICABLE";
 
-/** "engine" is the workflow itself: a user action or a job that the rules let through. */
-export type ActorType = "platform" | "user" | "admin" | "engine";
+/**
+ * "engine" is the workflow itself: a user action or a job that the rules let through.
+ * "officer" is the AI in a call. It appears in no rule below, so it can change nothing.
+ */
+export type ActorType = "platform" | "user" | "admin" | "engine" | "officer";
 
 const P: ActorType[] = ["platform", "admin"];
 const E: ActorType[] = ["engine"];

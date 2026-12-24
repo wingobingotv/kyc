@@ -1,5 +1,5 @@
 import type { NextRequest, NextResponse } from "next/server";
-import { securityHeaders } from "@kyc/ui/server";
+import { callHost, securityHeaders } from "@kyc/ui/server";
 
-export const proxy = (request: NextRequest): NextResponse => securityHeaders(request, { camera: true });
+export const proxy = (request: NextRequest): NextResponse => securityHeaders(request, { camera: true, calls: callHost() });
 export const config = { matcher: ["/((?!_next/static|healthz).*)"] };

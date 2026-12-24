@@ -19,6 +19,7 @@
     "@prisma/client": "^7.10.1",
     "jalaali-js": "^2.0.1",
     "joi": "^18.3.2",
+    "livekit-server-sdk": "^2.21.0",
     "nodemailer": "^11.1.0",
     "pg": "^8.23.1",
     "pino": "^10.4.0",

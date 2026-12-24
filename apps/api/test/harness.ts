@@ -8,6 +8,7 @@ import pino from "pino";
 import sharp from "sharp";
 import { notConfigured } from "../src/adapters/engines.js";
 import type { Mail } from "../src/adapters/mailer.js";
+import type { CallRooms } from "../src/adapters/rooms.js";
 import { MemoryStorage } from "../src/adapters/storage.js";
 import { asPlatform, type App } from "../src/core/app.js";
 import { totp } from "../src/core/crypto.js";
@@ -33,10 +34,28 @@ async function database(): Promise<PGlite> {
 
 export interface Http { status: number; body: any; headers: Record<string, unknown>; raw: Buffer } // eslint-disable-line @typescript-eslint/no-explicit-any
 
+/** A media server that only remembers which rooms are open and what the officer was told. */
+export class FakeRooms implements CallRooms {
+  readonly publicUrl = "wss://rtc.kyc.test";
+  readonly briefs = new Map<string, string>();
+  down = false;
+  async open(room: string, brief: string): Promise<void> {
+    if (this.down) throw new Error("down");
+    this.briefs.set(room, brief);
+  }
+  async userToken(room: string): Promise<string> {
+    return `join-${room}`;
+  }
+  async close(room: string): Promise<void> {
+    this.briefs.delete(room);
+  }
+}
+
 export class World {
   time = new Date("2027-01-10T09:00:00Z");
   readonly storage = new MemoryStorage();
   readonly mails: Mail[] = [];
+  readonly rooms = new FakeRooms();
   /** What the platform's webhook address does. Tests replace it to simulate an outage. */
   webhook: (headers: Record<string, string>, path: string, body: Buffer) => Promise<number> = async () => 200;
   app!: App;
@@ -49,12 +68,13 @@ export class World {
     w.app = {
       config: {
         production: false, host: "127.0.0.1", port: 0, databaseUrl: "", masterKey: randomBytes(32), signingKeyId: "kyc-1", signingKey: generateKeyPairSync("ed25519").privateKey,
-        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, smtpUrl: null, mailFrom: "",
+        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, smtpUrl: null, mailFrom: "",
       },
       db: new PrismaClient({ adapter: new PrismaPGlite(w.pg) }),
       storage: w.storage,
       mailer: { configured: true, send: async (mail) => void w.mails.push(mail) },
       webhooks: { send: (url, headers, body) => w.webhook(headers, new URL(url).pathname, body) },
+      rooms: w.rooms,
       faceMatch: notConfigured,
       passiveLiveness: notConfigured,
       log: pino({ level: "silent" }),

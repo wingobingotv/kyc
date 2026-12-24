@@ -153,6 +153,8 @@
   "history.actor": "By",
   "event.step.finished": "Step sent",
   "event.support.requested": "Help requested",
+  "event.call.started": "Voice call started",
+  "event.call.ended": "Voice call ended",
   "actor.platform": "Platform",
   "actor.user": "User",
   "actor.admin": "Reviewer",

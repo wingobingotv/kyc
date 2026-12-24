@@ -1,4 +1,4 @@
-# One file, one image per service: `--target api | web | admin | simulator`.
+# One file, one image per service: `--target api | web | admin | officer | simulator`.
 FROM node:24-bookworm-slim AS base
 # openssl: Prisma's migration engine. ca-certificates: webhooks and mail.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -53,6 +53,18 @@ COPY --from=build-admin --chown=node /app/apps/admin/.next/standalone ./
 COPY --from=build-admin --chown=node /app/apps/admin/.next/static ./apps/admin/.next/static
 USER node
 CMD ["node", "apps/admin/server.js"]
+
+# ---- The AI officer for voice calls (Python)
+FROM python:3.13-slim-bookworm AS officer
+# libasound2 and libssl3: Azure's speech library. It loads them even when it only streams.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libasound2 libssl3 && rm -rf /var/lib/apt/lists/*
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+WORKDIR /app
+COPY apps/agent/requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+COPY apps/agent/kyc_officer ./kyc_officer
+USER nobody
+CMD ["python", "-m", "kyc_officer", "start"]
 
 # ---- Test platform. It has no packages of its own.
 FROM base AS simulator

@@ -48,6 +48,13 @@ enum SessionStatus {
   REVOKED
 }
 
+enum CallStatus {
+  STARTING
+  ACTIVE
+  ENDED
+  FAILED
+}
+
 enum DeliveryStatus {
   QUEUED
   SENT
@@ -87,6 +94,8 @@ model Tenant {
   evidenceRetentionDays Int      @default(1825) @map("evidence_retention_days")
   selfieRetentionDays   Int      @default(90) @map("selfie_retention_days")
   reminderHours         Int[]    @default([72, 24]) @map("reminder_hours")
+  /// "guided" is always available; "voice" has to be switched on for a platform.
+  callModes             String[] @default(["guided"]) @map("call_modes")
   dataKeyWrapped        Bytes    @map("data_key_wrapped")
   createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -210,6 +219,7 @@ model Case {
   notifications   Notification[]
   invitations     Invitation[]
   support         SupportRequest[]
+  calls           Call[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, dueAt])
@@ -343,10 +353,35 @@ model Session {
   createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   case       Case          @relation(fields: [tenantId, caseId], references: [tenantId, id])
   grants     AuthGrant[]
+  calls      Call[]
 
   @@unique([tenantId, id])
   @@index([caseId, status])
   @@map("sessions")
+}
+
+/// A voice call with the AI officer. Holds that it took place, never what was said.
+model Call {
+  id        String     @id @db.Uuid
+  tenantId  String     @map("tenant_id") @db.Uuid
+  caseId    String     @map("case_id") @db.Uuid
+  sessionId String     @map("session_id") @db.Uuid
+  status    CallStatus @default(STARTING)
+  language  String
+  /// The officer's credential. It is good for this one call.
+  tokenHash Bytes      @unique @map("token_hash")
+  endReason String?    @map("end_reason")
+  expiresAt DateTime   @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt DateTime?  @map("started_at") @db.Timestamptz(3)
+  endedAt   DateTime?  @map("ended_at") @db.Timestamptz(3)
+  case      Case       @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  session   Session    @relation(fields: [tenantId, sessionId], references: [tenantId, id])
+
+  @@unique([tenantId, id])
+  @@index([caseId, createdAt])
+  @@index([status, expiresAt])
+  @@map("calls")
 }
 
 model AuthGrant {

@@ -4,6 +4,7 @@ import type { Config } from "./config.js";
 import { TenantCipher } from "./crypto.js";
 import type { BiometricEngine } from "../adapters/engines.js";
 import type { Mailer } from "../adapters/mailer.js";
+import type { CallRooms } from "../adapters/rooms.js";
 import type { ObjectStorage } from "../adapters/storage.js";
 import type { WebhookSender } from "../adapters/webhookSender.js";
 
@@ -17,6 +18,8 @@ export interface App {
   storage: ObjectStorage;
   mailer: Mailer;
   webhooks: WebhookSender;
+  /** Null when no media server is configured: then nobody is offered a call. */
+  rooms: CallRooms | null;
   faceMatch: BiometricEngine;
   passiveLiveness: BiometricEngine;
   log: Logger;

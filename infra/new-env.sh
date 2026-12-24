@@ -11,7 +11,7 @@ ed25519() { openssl genpkey -algorithm ed25519 | openssl base64 -A; }
 {
   while IFS= read -r line; do
     case "$line" in
-      POSTGRES_PASSWORD= | KYC_APP_PASSWORD= | S3_SECRET_ACCESS_KEY=) echo "$line$(openssl rand -hex 24)" ;;
+      POSTGRES_PASSWORD= | KYC_APP_PASSWORD= | S3_SECRET_ACCESS_KEY= | LIVEKIT_API_SECRET=) echo "$line$(openssl rand -hex 24)" ;;
       S3_ACCESS_KEY_ID=) echo "$line$(openssl rand -hex 10)" ;;
       KYC_MASTER_KEY=) echo "$line$(openssl rand -base64 32)" ;;
       KYC_SIGNING_PRIVATE_KEY= | SIMULATOR_PRIVATE_KEY=) echo "$line$(ed25519)" ;;

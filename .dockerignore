@@ -5,5 +5,7 @@
 **/.env.*
 !**/.env.example
 .git
+**/__pycache__
+**/.venv
 docs
 prompt

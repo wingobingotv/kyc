@@ -26,6 +26,11 @@ x-api-env: &api-env
   ADMIN_ORIGIN: ${ADMIN_ORIGIN:?run infra/new-env.sh}
   SMTP_URL: ${SMTP_URL:-}
   MAIL_FROM: ${MAIL_FROM:-WingoBingo KYC <no-reply@kyc.wingobingo.tv>}
+  # Empty: no voice calls. See "Voice calls" in README.md.
+  LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-}
+  LIVEKIT_URL: http://rtc:54207
+  LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+  LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
 
 services:
   postgres:
@@ -99,7 +104,7 @@ services:
     <<: *service
     image: kyc-web
     build: { context: ., target: web }
-    environment: { API_ORIGIN: "${API_ORIGIN}" }
+    environment: { API_ORIGIN: "${API_ORIGIN}", LIVEKIT_PUBLIC_URL: "${LIVEKIT_PUBLIC_URL:-}" }
     ports: ["127.0.0.1:54200:3000"]
     networks: [public]
     healthcheck: &site-health { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 30s, timeout: 5s, retries: 3, start_period: 20s }
@@ -112,6 +117,64 @@ services:
     ports: ["127.0.0.1:54202:3000"]
     networks: [public]
     healthcheck: *site-health
+
+  # ---- Voice calls. Both start only when COMPOSE_PROFILES in .env contains `calls`.
+  # The media server. A separate one: it shares no room, key or port with the live shows.
+  rtc:
+    <<: *service
+    image: livekit/livekit-server:v1.14.1
+    profiles: [calls]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-}: ${LIVEKIT_API_SECRET:-}"
+      LIVEKIT_CONFIG: |
+        port: 54207
+        rtc:
+          tcp_port: 54208
+          udp_port: 54209
+          use_external_ip: false
+          node_ip: ${LIVEKIT_NODE_IP:-}
+          # Also the address inside Docker, for the officer.
+          advertise_internal_ip: true
+        room:
+          auto_create: false
+        logging:
+          level: info
+          json: true
+    # Signalling comes through nginx. Sound goes straight to the two public ports, encrypted.
+    ports: ["127.0.0.1:54207:54207", "54208:54208/tcp", "54209:54209/udp"]
+    networks: [public]
+    healthcheck: { test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:54207/"], interval: 15s, timeout: 5s, retries: 3, start_period: 10s }
+
+  # The AI officer. It has no access to the database, the files or any key of the API.
+  officer:
+    <<: *service
+    image: kyc-officer
+    build: { context: ., target: officer }
+    profiles: [calls]
+    environment:
+      KYC_API_ORIGIN: http://api:8080
+      LIVEKIT_URL: ws://rtc:54207
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      # Not `debug`: at that level the framework logs what people say.
+      LIVEKIT_LOG_LEVEL: info
+      OFFICER_SPEECH: ${OFFICER_SPEECH:-}
+      OFFICER_LLM: ${OFFICER_LLM:-}
+      AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
+      AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
+      ELEVEN_API_KEY: ${ELEVEN_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GOOGLE_MODEL: ${GOOGLE_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [public]
+    depends_on:
+      api: { condition: service_healthy }
+      rtc: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8081/', timeout=4)"], interval: 30s, timeout: 5s, retries: 3, start_period: 40s }
 
   # A pretend platform for trying the whole flow. Started only with `--profile simulator`.
   simulator:
