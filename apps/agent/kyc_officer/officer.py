@@ -1,8 +1,8 @@
-"""The officer: four tools, and a watch on the screen."""
+"""The officer: four tools, a watch on the screen, and sometimes a face."""
 
 import asyncio
 import logging
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -11,6 +11,7 @@ from livekit import rtc
 from livekit.agents import Agent, AgentSession, ModelSettings, StopResponse, ToolError, function_tool, llm
 
 from .api import CallOver, EndReason, OfficerApi, Situation, Step
+from .face import Enter, Face, Stage
 from .prompt import instructions
 from .text import LINES, for_model, for_voice, short
 
@@ -32,7 +33,7 @@ def describe(step: Step) -> str:
 
 
 class Officer(Agent):
-    def __init__(self, api: OfficerApi, now: Situation) -> None:
+    def __init__(self, api: OfficerApi, now: Situation, face: Callable[[], Face] | None = None, enter: Enter | None = None) -> None:
         self.language = short(now.language)
         super().__init__(instructions=instructions(self.language, now.platform))
         self._api = api
@@ -41,6 +42,9 @@ class Officer(Agent):
         self._voice = for_voice(self.language)
         self._platform = now.platform
         self._stop = asyncio.Event()
+        self._face = face
+        self._enter = enter
+        self._leaving = False
 
     def line(self, name: Literal["opening", "finished", "time_up", "goodbye"]) -> str:
         text: str = getattr(LINES[self.language], name)
@@ -104,13 +108,23 @@ class Officer(Agent):
 
     async def attend(self, session: AgentSession[None]) -> EndReason | None:
         """From the opening to the end of the call. None: the API has already ended it."""
-        await session.say(self.line("opening"), allow_interruptions=False)
+        stage = Stage(self._api, session, self._face, self._enter, lambda: self._again(session))
+        try:
+            return await self._watch(session, stage)
+        finally:
+            self._leaving = True
+            await stage.close()
+
+    async def _watch(self, session: AgentSession[None], stage: Stage) -> EndReason | None:
+        # The first look at the screen comes while this is still being said, so that a face can get ready meanwhile.
+        opening = session.say(self.line("opening"), allow_interruptions=False)
         if self._seen:
             session.generate_reply(instructions=f"{describe(self._seen)} Tell the user in one or two sentences what to do first.")
         misses = 0
         while True:
             try:
                 await asyncio.wait_for(self._stop.wait(), LOOK_EVERY)
+                await opening
                 return await self._leave(session, "goodbye", "OFFICER")
             except TimeoutError:
                 pass
@@ -124,18 +138,29 @@ class Officer(Agent):
                 if misses >= MAX_MISSES:
                     return "PROVIDER_FAILURE"
                 continue
+            stage.want(now.face)
             if now.step is None:
+                await opening
                 return await self._leave(session, "finished", "CASE_FINISHED")
             if datetime.now(UTC) >= self._ends_at - GOODBYE_TIME:
+                await opening
                 return await self._leave(session, "time_up", "TIME_LIMIT")
             if now.step != self._seen:
                 moved_on = self._seen is None or now.step.type != self._seen.type
                 self._seen = now.step
+                await opening
                 # Whatever is being said is about a screen that is gone.
                 session.interrupt()
                 session.generate_reply(instructions=f"{describe(now.step)} " + ("The user has just moved on to it. Say so and what to do, in one or two sentences." if moved_on else "Tell the user kindly what to do differently, in one or two sentences."))
 
+    def _again(self, session: AgentSession[None]) -> None:
+        """The face went away in the middle of a sentence, and the rest of the sentence with it."""
+        if self._seen and not self._leaving:
+            session.interrupt()
+            session.generate_reply(instructions=f"{describe(self._seen)} The sound was gone for a moment. Continue in one or two sentences where you were, without mentioning a technical reason.")
+
     async def _leave(self, session: AgentSession[None], line: Literal["finished", "time_up", "goodbye"], reason: EndReason) -> EndReason:
+        self._leaving = True
         await session.interrupt()
         await session.say(self.line(line), allow_interruptions=False)
         return reason

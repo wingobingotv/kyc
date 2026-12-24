@@ -2,7 +2,7 @@ import { createPublicKey } from "node:crypto";
 import { asPlatform, type App, type Prisma } from "../core/app.js";
 import { TenantCipher, uuid } from "../core/crypto.js";
 import { STANDARD_WORKFLOW } from "../domain/workflow.js";
-import type { Tenant } from "../gen/client.js";
+import type { CallSettings, Tenant } from "../gen/client.js";
 
 export interface NewTenant {
   slug: string;
@@ -23,6 +23,7 @@ export function createTenant(app: App, input: NewTenant): Promise<Tenant> {
         returnOrigins: input.returnOrigins.map((o) => new URL(o).origin), dataKeyWrapped: new Uint8Array(TenantCipher.wrapNew(app.config.masterKey, id)),
       },
     });
+    await tx.callSettings.create({ data: { tenantId: id } });
     const workflowId = uuid();
     await tx.workflow.create({ data: { id: workflowId, tenantId: id, key: "standard_identity_verification" } });
     await tx.workflowVersion.create({ data: { id: uuid(), tenantId: id, workflowId, version: 1, definition: STANDARD_WORKFLOW as unknown as Prisma.InputJsonObject } });
@@ -30,10 +31,21 @@ export function createTenant(app: App, input: NewTenant): Promise<Tenant> {
   });
 }
 
-/** Taking "voice" away also ends the offer for cases that are open already; they continue on the screen. */
-export async function setCallModes(app: App, slug: string, modes: string[]): Promise<void> {
-  if (modes.some((m) => !["guided", "voice"].includes(m)) || !modes.includes("guided")) throw new Error("modes: guided, or guided,voice");
-  await asPlatform(app, (tx) => tx.tenant.update({ where: { slug }, data: { callModes: [...new Set(modes)] } }));
+const CALL_MODES = ["guided", "voice", "video", "hybrid"];
+export type CallSettingsInput = Partial<Omit<CallSettings, "tenantId">>;
+
+/** Taking a mode away also ends the offer for cases that are open already; they continue on the screen. */
+export async function setCallSettings(app: App, slug: string, input: CallSettingsInput): Promise<CallSettings> {
+  if (input.modes && (input.modes.some((m) => !CALL_MODES.includes(m)) || !input.modes.includes("guided"))) throw new Error(`modes: guided, and any of ${CALL_MODES.slice(1).join(", ")}`);
+  // The database has the same limits. Here they get a readable message.
+  for (const [name, min, max] of [["weakNetworkSeconds", 3, 60], ["callMinutes", 1, 20], ["videoMinutes", 1, 20]] as const) {
+    const value = input[name];
+    if (value !== undefined && !(Number.isInteger(value) && value >= min && value <= max)) throw new Error(`${name}: a whole number from ${min} to ${max}`);
+  }
+  return asPlatform(app, async (tx) => {
+    const { id } = await tx.tenant.findUniqueOrThrow({ where: { slug } });
+    return tx.callSettings.update({ where: { tenantId: id }, data: { ...input, ...(input.modes ? { modes: [...new Set(input.modes)] } : {}) } });
+  });
 }
 
 export async function addTenantKey(app: App, slug: string, keyId: string, publicKeyPem: string): Promise<void> {

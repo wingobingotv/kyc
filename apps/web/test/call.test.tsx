@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
-import { act, useLayoutEffect } from "react";
+import { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ApiProvider } from "@kyc/ui/api";
-import { useCall, type VoiceCall } from "../src/components/useCall";
+import { CallBar } from "../src/components/CallBar";
+import { useCall, type Call } from "../src/components/useCall";
+import { Providers } from "../src/components/Providers";
+import type { VideoOffer } from "../src/types";
 
 type Listener = (...args: unknown[]) => void;
 /** Stands for LiveKit's room. The test decides when the officer comes and goes. */
 class FakeRoom {
   static last: FakeRoom | null = null;
+  static all: FakeRoom[] = [];
   readonly remoteParticipants = new Map<string, unknown>();
   readonly localParticipant = { identity: "user", publishTrack: vi.fn(async () => undefined) };
   readonly disconnect = vi.fn(async () => undefined);
@@ -16,10 +19,10 @@ class FakeRoom {
   readonly startAudio = vi.fn(async () => undefined);
   canPlaybackAudio = true;
   text: ((reader: AsyncIterable<string>, from: { identity: string }) => void) | null = null;
-  private readonly listeners = new Map<string, Listener>();
-  constructor() { FakeRoom.last = this; }
-  on(event: string, listener: Listener): this { this.listeners.set(event, listener); return this; }
-  emit(event: string, ...args: unknown[]): void { this.listeners.get(event)?.(...args); }
+  private readonly listeners = new Map<string, Listener[]>();
+  constructor() { FakeRoom.last = this; FakeRoom.all.push(this); }
+  on(event: string, listener: Listener): this { this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]); return this; }
+  emit(event: string, ...args: unknown[]): void { for (const listener of this.listeners.get(event) ?? []) listener(...args); }
   registerTextStreamHandler(_: string, handler: NonNullable<FakeRoom["text"]>): void { this.text = handler; }
   join(): void { this.remoteParticipants.set("officer", {}); this.emit("participantConnected"); }
 }
@@ -27,21 +30,25 @@ const microphone = { isMuted: false, stop: vi.fn(), mute: vi.fn(async () => { mi
 const openMicrophone = vi.fn(async () => microphone);
 vi.mock("livekit-client", () => ({
   Room: FakeRoom, createLocalAudioTrack: () => openMicrophone(), Track: { Kind: { Audio: "audio" } },
-  RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed", ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected", ParticipantAttributesChanged: "participantAttributesChanged", AudioPlaybackStatusChanged: "audioPlaybackChanged", Disconnected: "disconnected" },
+  RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed", ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected", ParticipantAttributesChanged: "participantAttributesChanged", AudioPlaybackStatusChanged: "audioPlaybackChanged", Disconnected: "disconnected", ActiveSpeakersChanged: "activeSpeakersChanged", ConnectionQualityChanged: "connectionQualityChanged", Reconnecting: "reconnecting", Reconnected: "reconnected" },
 }));
 
-let call: VoiceCall;
+let call: Call;
 let root: Root;
+let page: HTMLElement;
+let camera = false;
+let offer: VideoOffer | null = null;
 const asked: string[] = [];
 let answer: () => Response;
-function Page(): null {
+function Page(): ReactNode {
   const now = useCall();
   useLayoutEffect(() => { call = now; });
-  return null;
+  return <CallBar call={now} offered video={offer} camera={camera} />;
 }
+const draw = (): Promise<void> => act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><Page /></Providers>));
 const settle = (ms = 0): Promise<void> => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const begin = async (): Promise<void> => {
-  act(() => call.start("fa-IR"));
+  act(() => call.start("fa-IR", offer));
   await vi.dynamicImportSettled();
   await settle();
 };
@@ -52,14 +59,18 @@ beforeEach(async () => {
   vi.clearAllMocks();
   microphone.isMuted = false;
   FakeRoom.last = null;
+  FakeRoom.all = [];
+  offer = null;
+  camera = false;
   asked.length = 0;
   answer = () => Response.json({ url: "wss://rtc.test", token: "t" }, { status: 201 });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
     asked.push(`${url.slice("https://api.test/v1".length)} ${String(init.body)}`);
-    return url.endsWith("/end") ? new Response(null, { status: 204 }) : answer();
+    return url.endsWith("/end") || String(init.body).includes('"on":false') ? new Response(null, { status: 204 }) : answer();
   }));
-  root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<ApiProvider origin="https://api.test"><Page /></ApiProvider>));
+  page = document.createElement("div");
+  root = createRoot(page);
+  await draw();
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -128,4 +139,108 @@ it("stops cleanly when the user hangs up while it is still connecting", async ()
   expect(call).toMatchObject({ phase: "off", note: "ended" });
   // Once for the press, and once more because the server made the call only after it.
   expect(asked.filter((url) => url.endsWith("/end"))).toHaveLength(2);
+});
+
+// ---- The officer's face
+
+const track = (kind: "audio" | "video") => ({ kind, attach: vi.fn((element?: HTMLElement) => element ?? document.createElement(kind)), detach: vi.fn(() => []) });
+const OFFER: VideoOffer = { from_start: true, optional: true, weak_network_seconds: 8 };
+const saying = (state: string): void => act(() => FakeRoom.all[0]!.emit("participantAttributesChanged", { "lk.agent.state": state }));
+/** A running call whose officer is seen. */
+const face = async (): Promise<{ room: FakeRoom; picture: ReturnType<typeof track> }> => {
+  await begin();
+  act(() => FakeRoom.all[0]!.join());
+  await settle();
+  const room = FakeRoom.all.at(-1)!;
+  const picture = track("video");
+  act(() => room.emit("trackSubscribed", picture, {}, { identity: "face" }));
+  return { room, picture };
+};
+const buttons = (): string[] => [...page.querySelectorAll("button")].map((b) => b.textContent!);
+
+it("shows the face from its own room, at the officer's first pause", async () => {
+  offer = OFFER;
+  await begin();
+  const [voice, room] = FakeRoom.all as [FakeRoom, FakeRoom];
+  expect(asked).toEqual(['/me/call {"consent":true,"language":"fa-IR"}', '/me/call/video {"on":true}']);
+  act(() => voice.join());
+  saying("speaking");
+  const picture = track("video");
+  act(() => room.emit("trackSubscribed", track("video"), {}, { identity: "someone" }));
+  act(() => room.emit("trackSubscribed", picture, {}, { identity: "face" }));
+  expect(call.video).toBe("starting");
+  expect(page.querySelector("video")).toBeNull();
+  saying("listening");
+  expect(call.video).toBe("on");
+  expect(picture.attach).toHaveBeenCalledWith(page.querySelector("video"));
+  // Nothing of the user's goes into the face's room.
+  expect(room.localParticipant.publishTrack).not.toHaveBeenCalled();
+  expect(voice.localParticipant.publishTrack).toHaveBeenCalledTimes(1);
+});
+it("makes room for the user's own camera", async () => {
+  offer = OFFER;
+  await face();
+  const large = page.querySelector("video")!.className;
+  camera = true;
+  await draw();
+  expect(page.querySelector("video")!.className).not.toBe(large);
+});
+it("changes between voice and video within the same call", async () => {
+  offer = { ...OFFER, from_start: false };
+  await begin();
+  act(() => FakeRoom.last!.join());
+  expect(FakeRoom.all).toHaveLength(1);
+  act(() => call.show());
+  await settle();
+  const room = FakeRoom.all[1]!;
+  act(() => room.emit("trackSubscribed", track("video"), {}, { identity: "face" }));
+  expect(call.video).toBe("on");
+  act(() => call.hide());
+  await settle();
+  expect(call).toMatchObject({ phase: "live", video: "off", picture: null, videoNote: null });
+  expect(asked.at(-1)).toBe('/me/call/video {"on":false,"reason":"USER"}');
+  expect(room.disconnect).toHaveBeenCalled();
+  expect(FakeRoom.all[0]!.disconnect).not.toHaveBeenCalled();
+  expect(page.querySelector("video")).toBeNull();
+});
+it("goes on by voice when the face is gone, and says so", async () => {
+  offer = OFFER;
+  const { room } = await face();
+  act(() => room.emit("disconnected"));
+  expect(call).toMatchObject({ phase: "live", video: "off", picture: null, videoNote: "gone" });
+  expect(page.querySelector("video")).toBeNull();
+});
+it("gives up the picture on a weak connection, but not for a short moment", async () => {
+  offer = OFFER;
+  const { room } = await face();
+  const quality = (value: string): void => act(() => room.emit("connectionQualityChanged", value, { isLocal: true }));
+  quality("poor");
+  expect(call.connection).toBe("weak");
+  await settle(7_000);
+  quality("good");
+  await settle(5_000);
+  expect(call).toMatchObject({ video: "on", connection: "good" });
+  quality("lost");
+  await settle(8_000);
+  expect(call).toMatchObject({ phase: "live", video: "off", videoNote: "network" });
+  expect(asked.at(-1)).toBe('/me/call/video {"on":false,"reason":"NETWORK"}');
+});
+it("offers only what is possible", async () => {
+  offer = { ...OFFER, optional: false };
+  const { room } = await face();
+  const fixed = buttons().length;
+  act(() => room.emit("disconnected"));
+  expect(buttons()).toHaveLength(fixed + 1); // It can be shown again.
+  answer = () => Response.json({ error: { code: "VIDEO_LIMIT", details: [] } }, { status: 409 });
+  act(() => call.show());
+  await settle();
+  expect(call.videoNote).toBe("limit");
+  expect(buttons()).toHaveLength(fixed);
+});
+it("leaves no face behind when the user hangs up", async () => {
+  offer = OFFER;
+  const { room } = await face();
+  await act(async () => call.end());
+  expect(room.disconnect).toHaveBeenCalled();
+  expect(call).toMatchObject({ phase: "off", video: "off", picture: null });
 });

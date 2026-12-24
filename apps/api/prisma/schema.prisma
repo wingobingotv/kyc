@@ -94,8 +94,6 @@ model Tenant {
   evidenceRetentionDays Int      @default(1825) @map("evidence_retention_days")
   selfieRetentionDays   Int      @default(90) @map("selfie_retention_days")
   reminderHours         Int[]    @default([72, 24]) @map("reminder_hours")
-  /// "guided" is always available; "voice" has to be switched on for a platform.
-  callModes             String[] @default(["guided"]) @map("call_modes")
   dataKeyWrapped        Bytes    @map("data_key_wrapped")
   createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -104,8 +102,26 @@ model Tenant {
   workflows Workflow[]
   admins    Admin[]
   endpoints WebhookEndpoint[]
+  calls     CallSettings?
 
   @@map("tenants")
+}
+
+/// What a platform allows in calls with the AI officer.
+model CallSettings {
+  tenantId              String   @id @map("tenant_id") @db.Uuid
+  /// "guided" is always there. The others are voice, video and hybrid.
+  modes                 String[] @default(["guided"])
+  hybridStartsWithVideo Boolean  @default(false) @map("hybrid_starts_with_video")
+  /// Whether a call goes on by voice when the face fails. If not, it ends, and the steps go on.
+  fallbackToVoice       Boolean  @default(true) @map("fallback_to_voice")
+  weakNetworkSeconds    Int      @default(8) @map("weak_network_seconds")
+  callMinutes           Int      @default(20) @map("call_minutes")
+  /// For one call, all its times with a face together.
+  videoMinutes          Int      @default(10) @map("video_minutes")
+  tenant                Tenant   @relation(fields: [tenantId], references: [id])
+
+  @@map("call_settings")
 }
 
 model TenantKey {
@@ -362,21 +378,26 @@ model Session {
 
 /// A voice call with the AI officer. Holds that it took place, never what was said.
 model Call {
-  id        String     @id @db.Uuid
-  tenantId  String     @map("tenant_id") @db.Uuid
-  caseId    String     @map("case_id") @db.Uuid
-  sessionId String     @map("session_id") @db.Uuid
-  status    CallStatus @default(STARTING)
-  language  String
+  id          String     @id @db.Uuid
+  tenantId    String     @map("tenant_id") @db.Uuid
+  caseId      String     @map("case_id") @db.Uuid
+  sessionId   String     @map("session_id") @db.Uuid
+  status      CallStatus @default(STARTING)
+  language    String
   /// The officer's credential. It is good for this one call.
-  tokenHash Bytes      @unique @map("token_hash")
-  endReason String?    @map("end_reason")
-  expiresAt DateTime   @map("expires_at") @db.Timestamptz(3)
-  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
-  startedAt DateTime?  @map("started_at") @db.Timestamptz(3)
-  endedAt   DateTime?  @map("ended_at") @db.Timestamptz(3)
-  case      Case       @relation(fields: [tenantId, caseId], references: [tenantId, id])
-  session   Session    @relation(fields: [tenantId, sessionId], references: [tenantId, id])
+  tokenHash   Bytes      @unique @map("token_hash")
+  endReason   String?    @map("end_reason")
+  expiresAt   DateTime   @map("expires_at") @db.Timestamptz(3)
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt   DateTime?  @map("started_at") @db.Timestamptz(3)
+  endedAt     DateTime?  @map("ended_at") @db.Timestamptz(3)
+  /// Counts how often the face was shown. Each time has a room of its own.
+  faceNumber  Int        @default(0) @map("face_number")
+  /// Set while the face is shown.
+  faceSince   DateTime?  @map("face_since") @db.Timestamptz(3)
+  faceSeconds Int        @default(0) @map("face_seconds")
+  case        Case       @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  session     Session    @relation(fields: [tenantId, sessionId], references: [tenantId, id])
 
   @@unique([tenantId, id])
   @@index([caseId, createdAt])
@@ -425,13 +446,13 @@ model Consent {
 }
 
 model SupportRequest {
-  id        String   @id @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  caseId    String   @map("case_id") @db.Uuid
+  id        String    @id @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  caseId    String    @map("case_id") @db.Uuid
   kind      String
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   handledAt DateTime? @map("handled_at") @db.Timestamptz(3)
-  case      Case     @relation(fields: [tenantId, caseId], references: [tenantId, id])
+  case      Case      @relation(fields: [tenantId, caseId], references: [tenantId, id])
 
   @@index([caseId])
   @@map("support_requests")

@@ -14,6 +14,8 @@ export interface Config {
   adminOrigin: string;
   s3: { endpoint?: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string } | null;
   liveKit: { url: string; publicUrl: string; apiKey: string; apiSecret: string } | null;
+  /** Whether the officer's service has a provider for its face. */
+  faces: boolean;
   smtpUrl: string | null;
   mailFrom: string;
 }
@@ -41,6 +43,8 @@ const schema = Joi.object({
   LIVEKIT_URL: Joi.string().uri({ scheme: ["http", "https"] }).when("LIVEKIT_PUBLIC_URL", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
   LIVEKIT_API_KEY: Joi.string().when("LIVEKIT_PUBLIC_URL", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
   LIVEKIT_API_SECRET: Joi.string().min(32).when("LIVEKIT_PUBLIC_URL", { is: Joi.exist(), then: Joi.required(), otherwise: Joi.allow("") }),
+  // The officer reads the provider's name and key. Here it only matters that there is one.
+  OFFICER_FACE: Joi.string().allow("").default(""),
   SMTP_URL: Joi.string().uri({ scheme: ["smtp", "smtps"] }).allow("").optional(),
   MAIL_FROM: Joi.string().default("WingoBingo KYC <no-reply@kyc.wingobingo.tv>"),
 }).unknown(true);
@@ -79,6 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     liveKit: value.LIVEKIT_PUBLIC_URL
       ? { url: value.LIVEKIT_URL, publicUrl: value.LIVEKIT_PUBLIC_URL, apiKey: value.LIVEKIT_API_KEY, apiSecret: value.LIVEKIT_API_SECRET }
       : null,
+    faces: Boolean(value.LIVEKIT_PUBLIC_URL && value.OFFICER_FACE),
     smtpUrl: value.SMTP_URL || null,
     mailFrom: value.MAIL_FROM,
   };

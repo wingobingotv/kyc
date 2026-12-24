@@ -25,10 +25,12 @@ const read = async (request: IncomingMessage): Promise<Buffer> => {
   return Buffer.concat(parts);
 };
 
+/** `guided` is without a call. */
+const CALLS = ["guided", "voice", "video", "hybrid"] as const;
 const page = (note = ""): string => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Platform simulator</title>
-<style>body{font:16px/1.5 system-ui;max-width:760px;margin:32px auto;padding:0 16px}input,button{font:inherit;padding:8px 12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;text-align:left;padding:8px}</style>
+<style>body{font:16px/1.5 system-ui;max-width:760px;margin:32px auto;padding:0 16px}input,button,select{font:inherit;padding:8px 12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;text-align:left;padding:8px}</style>
 <h1>Platform simulator</h1><p>${escape(note)}</p>
-<form method="post" action="/require"><input name="user" placeholder="user id" required pattern="[A-Za-z0-9_\\-]{1,40}"> <input name="email" type="email" placeholder="email (optional)"> <label><input name="voice" type="checkbox"> offer a voice call</label> <button>Require verification</button></form>
+<form method="post" action="/require"><input name="user" placeholder="user id" required pattern="[A-Za-z0-9_\\-]{1,40}"> <input name="email" type="email" placeholder="email (optional)"> <label>Call <select name="call">${CALLS.map((c) => `<option>${c}</option>`).join("")}</select></label> <button>Require verification</button></form>
 <table><tr><th>User</th><th>Status</th><th>Withdrawal</th><th></th></tr>${[...platform.cases].map(([user, c]) => `<tr><td>${escape(user)}</td><td>${escape(c.status)}</td><td>${platform.mayWithdraw(user) ? "allowed" : "blocked"}</td><td><form method="post" action="/login"><input type="hidden" name="user" value="${escape(user)}"><button>Log in</button></form></td></tr>`).join("")}</table>
 <form method="post" action="/reconcile"><p><button>Reconcile</button></p></form>
 <h2>Events received</h2><ol>${platform.events.map((e) => `<li>${escape(e.type)} · ${escape(e.data.external_user_id)}</li>`).join("")}</ol>`;
@@ -47,7 +49,7 @@ createServer((request, response) => {
     const form = new URLSearchParams(raw.toString("utf8"));
     const user = form.get("user") ?? "";
     if (url.pathname === "/require") {
-      await platform.requireVerification(user, form.get("email") || undefined, form.has("voice") ? "voice" : "guided");
+      await platform.requireVerification(user, form.get("email") || undefined, CALLS.find((c) => c === form.get("call")));
       return html(200, page(`Verification required for ${user}.`));
     }
     if (url.pathname === "/login") {

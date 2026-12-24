@@ -6,11 +6,12 @@ import { asPlatform } from "./core/app.js";
 import { base32 } from "./core/crypto.js";
 import type { AdminRole } from "./gen/client.js";
 import { createAdmin } from "./services/admins.js";
-import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallModes } from "./services/tenants.js";
+import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallSettings, type CallSettingsInput } from "./services/tenants.js";
 
 const USAGE = `
   tenant:create  --slug s --name n --login-url u --support-url u --return-origin o
-  tenant:calls   --slug s --modes guided|guided,voice
+  tenant:calls   --slug s [--modes guided,voice,video,hybrid] [--hybrid-starts voice|video] [--fallback yes|no]
+                 [--weak-network-seconds n] [--call-minutes n] [--video-minutes n]     (shows the settings)
   key:add        --slug s --key-id id            (public key PEM on standard input)
   key:revoke     --key-id id
   webhook:add    --slug s --url https://...
@@ -18,7 +19,7 @@ const USAGE = `
 `;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "url", "email", "role", "modes"].map((n) => [n, { type: "string" as const }])),
+  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "url", "email", "role", "modes", "hybrid-starts", "fallback", "weak-network-seconds", "call-minutes", "video-minutes"].map((n) => [n, { type: "string" as const }])),
 });
 const need = (name: string): string => {
   const value = values[name];
@@ -35,8 +36,24 @@ try {
       say("Tenant created.");
       break;
     case "tenant:calls":
-      await setCallModes(app, need("slug"), need("modes").split(","));
-      say(app.rooms ? "Call modes saved." : "Call modes saved. No calls yet: LIVEKIT_PUBLIC_URL is empty.");
+      {
+        const oneOf = (name: string, yes: string, no: string): boolean => {
+          if (values[name] !== yes && values[name] !== no) throw new Error(`--${name} must be ${yes} or ${no}`);
+          return values[name] === yes;
+        };
+        const input: CallSettingsInput = {
+          ...(values.modes ? { modes: need("modes").split(",") } : {}),
+          ...(values["hybrid-starts"] ? { hybridStartsWithVideo: oneOf("hybrid-starts", "video", "voice") } : {}),
+          ...(values.fallback ? { fallbackToVoice: oneOf("fallback", "yes", "no") } : {}),
+          ...(values["weak-network-seconds"] ? { weakNetworkSeconds: Number(values["weak-network-seconds"]) } : {}),
+          ...(values["call-minutes"] ? { callMinutes: Number(values["call-minutes"]) } : {}),
+          ...(values["video-minutes"] ? { videoMinutes: Number(values["video-minutes"]) } : {}),
+        };
+        const s = await setCallSettings(app, need("slug"), input);
+        say(`Call settings saved.\n  modes: ${s.modes.join(", ")}\n  hybrid starts with: ${s.hybridStartsWithVideo ? "video" : "voice"}\n  goes on by voice when the video fails: ${s.fallbackToVoice ? "yes" : "no"}\n  weak network after: ${s.weakNetworkSeconds} s\n  longest call: ${s.callMinutes} min, of that with video: ${s.videoMinutes} min`);
+        if (!app.rooms) say("No calls yet: LIVEKIT_PUBLIC_URL is empty.");
+        else if (!app.config.faces && s.modes.some((m) => m === "video" || m === "hybrid")) say("No video yet: OFFICER_FACE is empty.");
+      }
       break;
     case "key:add":
       await addTenantKey(app, need("slug"), need("key-id"), readFileSync(0, "utf8"));

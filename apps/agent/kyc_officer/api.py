@@ -1,4 +1,4 @@
-"""The officer's four routes. The token was made for this one call and opens nothing else."""
+"""The officer's routes. The token was made for this one call and opens nothing else."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -8,6 +8,7 @@ from typing import Any, Literal, Self
 import httpx2 as httpx
 
 EndReason = Literal["USER", "USER_LEFT", "OFFICER", "CASE_FINISHED", "TIME_LIMIT", "PROVIDER_FAILURE"]
+FaceEnd = Literal["TIME_LIMIT", "PROVIDER_FAILURE"]
 
 
 class CallOver(Exception):
@@ -23,12 +24,28 @@ class Step:
 
 
 @dataclass(frozen=True)
+class Showing:
+    """The face the user should see now. Each time it is shown it has a new number."""
+
+    number: int
+    ends_at: datetime
+
+
+@dataclass(frozen=True)
+class Ticket:
+    url: str
+    officer_token: str
+    provider_token: str
+
+
+@dataclass(frozen=True)
 class Situation:
     language: str
     platform: str
     ends_at: datetime
     step: Step | None
     steps_left: int
+    face: Showing | None
 
 
 class OfficerApi:
@@ -41,7 +58,7 @@ class OfficerApi:
     async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         await self._http.aclose()
 
-    async def _call(self, method: str, path: str, body: dict[str, str] | None = None) -> Any:
+    async def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         response = await self._http.request(method, path, json=body)
         if response.status_code == 401:
             raise CallOver
@@ -50,13 +67,14 @@ class OfficerApi:
 
     async def situation(self) -> Situation:
         found = await self._call("GET", "/call")
-        step = found["step"]
+        step, face = found["step"], found["face"]
         return Situation(
             language=found["language"],
             platform=found["platform"],
             ends_at=datetime.fromisoformat(found["ends_at"]),
             step=Step(step["type"], step["instruction"], step["problem"], step["attempts_left"]) if step else None,
             steps_left=found["steps_left"],
+            face=Showing(face["number"], datetime.fromisoformat(face["ends_at"])) if face else None,
         )
 
     async def joined(self) -> None:
@@ -64,6 +82,13 @@ class OfficerApi:
 
     async def left(self, reason: EndReason) -> None:
         await self._call("POST", "/call/left", {"reason": reason})
+
+    async def face(self) -> Ticket:
+        found = await self._call("POST", "/face")
+        return Ticket(found["url"], found["officer_token"], found["provider_token"])
+
+    async def face_ended(self, number: int, reason: FaceEnd) -> None:
+        await self._call("POST", "/face/ended", {"number": number, "reason": reason})
 
     async def tool(self, tool: str, **arguments: str) -> dict[str, Any]:
         result: dict[str, Any] = await self._call("POST", "/tools", {"tool": tool, **arguments})

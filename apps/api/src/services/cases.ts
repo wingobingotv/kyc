@@ -4,7 +4,7 @@ import {
   canTransition, EVENT_FOR_STATUS, OPEN_STATUSES, readyToApprove, REPEATABLE_STEPS, stepsToReopen, USER_STATUSES,
   type CaseStatus, type StepType, type WorkflowDefinition,
 } from "../domain/workflow.js";
-import type { Case, ExternalUser, Step, Tenant, WorkflowVersion } from "../gen/client.js";
+import type { CallSettings, Case, ExternalUser, Step, Tenant, WorkflowVersion } from "../gen/client.js";
 import { queueNotification } from "./notifications.js";
 import { audit, timeline, type Actor } from "./records.js";
 
@@ -66,6 +66,10 @@ async function emit(app: App, tx: Tx, tenant: Tenant, c: FullCase): Promise<void
   }
 }
 
+export const callSettings = (tx: Tx, tenantId: string): Promise<CallSettings> => tx.callSettings.findUniqueOrThrow({ where: { tenantId } });
+/** Without a provider for the face, video cases are refused. Ones that are open already continue by voice. */
+export const callAllowed = (app: App, settings: CallSettings, mode: string): boolean => app.rooms !== null && settings.modes.includes(mode) && (mode === "voice" || app.config.faces);
+
 export interface CreateCaseInput {
   external_user_id: string;
   reason_code: string;
@@ -81,7 +85,7 @@ export interface CreateCaseInput {
 
 export async function createCase(app: App, tx: Tx, tenant: Tenant, input: CreateCaseInput, actor: Actor): Promise<{ created: boolean; case: FullCase }> {
   if (input.due_at && input.due_at <= app.now()) throw new ApiError(400, "VALIDATION_FAILED", "due_at is in the past.");
-  if (input.call_mode !== "guided" && !(input.call_mode === "voice" && app.rooms && tenant.callModes.includes("voice"))) throw new ApiError(422, "WORKFLOW_UNSUPPORTED", `Call mode ${input.call_mode} is not available yet.`);
+  if (input.call_mode !== "guided" && !callAllowed(app, await callSettings(tx, tenant.id), input.call_mode)) throw new ApiError(422, "WORKFLOW_UNSUPPORTED", `Call mode ${input.call_mode} is not available yet.`);
   const workflow = await tx.workflow.findUnique({
     where: { tenantId_key: { tenantId: tenant.id, key: input.workflow_id } }, include: { versions: { orderBy: { version: "desc" }, take: 1 } },
   });

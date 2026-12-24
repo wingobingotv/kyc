@@ -147,5 +147,18 @@
   "call.ended": "L’appel est terminé. Continuez ici, sur la page.",
   "call.failed": "L’appel n’est pas possible pour le moment. Continuez ici, sur la page : rien n’est perdu.",
   "call.blocked": "Le navigateur n’a pas accès au micro. Autorisez-le dans les réglages du site, ou continuez sans appel.",
-  "call.limit": "Aucun autre appel n’est possible aujourd’hui. Continuez ici, sur la page, ou utilisez « Aide ou autre solution »."
+  "call.limit": "Aucun autre appel n’est possible aujourd’hui. Continuez ici, sur la page, ou utilisez « Aide ou autre solution ».",
+  "video.title": "Une aide en appel vidéo",
+  "video.text": "L’assistant apparaît avec un visage créé par ordinateur. Ce n’est pas une vraie personne. L’image de votre caméra n’est pas envoyée.",
+  "video.privacy": "Un autre service externe crée l’image. Il reçoit uniquement la voix de l’assistant, pas la vôtre.",
+  "video.label": "L’image de l’assistant IA",
+  "video.starting": "L’image de l’assistant arrive…",
+  "video.show": "Afficher l’assistant",
+  "video.hide": "Voix seule",
+  "video.gone": "L’image de l’assistant n’est pas disponible pour le moment. L’appel continue avec la voix.",
+  "video.network": "Votre connexion est trop faible pour l’image. L’appel continue avec la voix.",
+  "video.limit": "Le temps prévu pour l’image est écoulé. L’appel continue avec la voix.",
+  "connection.good": "La connexion est bonne",
+  "connection.weak": "Connexion faible",
+  "connection.lost": "Connexion perdue. Nouvelle tentative…"
 }

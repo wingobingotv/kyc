@@ -3,6 +3,8 @@
 import asyncio
 import json
 import logging
+import os
+from functools import partial
 from typing import Any
 
 import httpx2 as httpx
@@ -10,8 +12,9 @@ from livekit import rtc
 from livekit.agents import AgentServer, AgentSession, AutoSubscribe, CloseEvent, ErrorEvent, JobContext, cli, room_io
 
 from .api import CallOver, EndReason, OfficerApi
+from .face import join
 from .officer import Officer
-from .providers import ears, mind, settings, voice
+from .providers import ears, face, mind, settings, voice
 
 log = logging.getLogger("kyc_officer")
 USER_ARRIVES_WITHIN = 60
@@ -22,7 +25,7 @@ server = AgentServer(num_idle_processes=1)
 
 async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
     now = await api.situation()
-    officer = Officer(api, now)
+    officer = Officer(api, now, face(config), partial(join, os.environ["LIVEKIT_URL"]))
     session: AgentSession[None] = AgentSession(
         stt=ears(config, officer.language),
         llm=mind(config),
@@ -75,6 +78,8 @@ async def hold(ctx: JobContext, api: OfficerApi) -> EndReason | None:
         return attending.result() if attending.done() else ended.result()
     finally:
         attending.cancel()
+        # It still has to end the face's session, which costs money by the minute.
+        await asyncio.wait({attending})
         await session.aclose()
 
 

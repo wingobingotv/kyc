@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { TokenVerifier } from "livekit-server-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { liveKitRooms, type CallRooms } from "../src/adapters/rooms.js";
+import { liveKitRooms, type CallRooms, type FaceGuest } from "../src/adapters/rooms.js";
 
 const SECRET = "s".repeat(48);
 const asked: string[] = [];
@@ -22,6 +22,12 @@ it("makes the room before it asks for an officer", async () => {
   await rooms.open("call_1", "{}");
   await rooms.close("call_1");
   expect(asked).toEqual(["CreateRoom", "CreateDispatch", "DeleteRoom"]);
+});
+it("lets the provider of the face send into its own room, and receive nothing", async () => {
+  const video = async (who: FaceGuest): Promise<unknown> => (await new TokenVerifier("kyc", SECRET).verify(await rooms.faceToken("call_1_face_1", who))).video;
+  const base = { roomJoin: true, room: "call_1_face_1", canPublishData: false, canUpdateOwnMetadata: false };
+  expect(await video("face")).toEqual({ ...base, canSubscribe: false, canPublish: true });
+  for (const who of ["user", "officer"] as const) expect(await video(who)).toEqual({ ...base, canSubscribe: true, canPublish: false });
 });
 it("gives the user a short ticket for one room, for the microphone and nothing else", async () => {
   const claims = await new TokenVerifier("kyc", SECRET).verify(await rooms.userToken("call_1"));

@@ -3,20 +3,18 @@ import type { Platform } from "@kyc/platform-simulator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OFFICER_TOOLS, PROBLEM_GUIDE, SUPPORT_KINDS, TOPICS } from "../src/domain/officer.js";
 import { canTransition, OPEN_STATUSES, type CaseStatus } from "../src/domain/workflow.js";
-import type { Tenant } from "../src/gen/client.js";
 import { routes } from "../src/http/routes.js";
-import { CALL_MS, endStaleCalls } from "../src/services/calls.js";
-import { setCallModes } from "../src/services/tenants.js";
+import { endStaleCalls } from "../src/services/calls.js";
+import { setCallSettings } from "../src/services/tenants.js";
 import { photo, World, type Http, type Person } from "./harness.js";
 
 let w: World;
-let tenant: Tenant;
 let platform: Platform;
 
 beforeAll(async () => {
   w = await World.start();
-  ({ tenant, platform } = await w.tenant("alpha"));
-  await setCallModes(w.app, "alpha", ["guided", "voice"]);
+  ({ platform } = await w.tenant("alpha"));
+  await setCallSettings(w.app, "alpha", { modes: ["guided", "voice"] });
 });
 afterAll(() => w.stop());
 beforeEach(() => {
@@ -90,7 +88,7 @@ describe("what the officer can do", () => {
       if (status !== 401 && !spec.access.includes("public")) open.push(`${spec.method} ${spec.path}`);
       w.advance(1000);
     }
-    expect(open.sort()).toEqual(["GET /officer/call", "POST /officer/call/joined", "POST /officer/call/left", "POST /officer/tools"]);
+    expect(open.sort()).toEqual(["GET /officer/call", "POST /officer/call/joined", "POST /officer/call/left", "POST /officer/face", "POST /officer/face/ended", "POST /officer/tools"]);
   });
 
   it("is not reachable from outside, even with a valid credential", async () => {
@@ -214,7 +212,7 @@ describe("how a call ends", () => {
   it("shuts the officer out at the time limit, and when the user's session is revoked", async () => {
     await start(await begin("long"));
     const slow = newest();
-    w.advance(CALL_MS);
+    w.advance(20 * 60_000);
     expect((await slow.call("GET", "/v1/officer/call")).status).toBe(401);
 
     const revoked = await begin("revoked");
@@ -231,10 +229,9 @@ describe("how a call ends", () => {
   });
   it("ends the offer at once when the operator switches calls off", async () => {
     const person = await begin("off");
-    await setCallModes(w.app, "alpha", ["guided"]);
+    await setCallSettings(w.app, "alpha", { modes: ["guided"] });
     expect((await person.get("/v1/me/verification")).body.call_available).toBe(false);
     expect((await start(person)).status).toBe(409);
-    await setCallModes(w.app, "alpha", ["guided", "voice"]);
-    expect(tenant.callModes).toEqual(["guided"]);
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "voice"] });
   });
 });

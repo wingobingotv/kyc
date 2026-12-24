@@ -26,6 +26,8 @@ class Kyc:
         self.step: dict[str, Any] | None = dict(FRONT)
         self.ends_at = datetime.now(UTC) + timedelta(minutes=20)
         self.over = False
+        self.face: dict[str, Any] | None = None
+        self.face_ended: list[dict[str, Any]] = []
         self.down = False
         self.used: list[dict[str, str]] = []
 
@@ -35,10 +37,19 @@ class Kyc:
         if self.over or request.headers["authorization"] != "Bearer secret":
             return httpx.Response(401, json={"error": {"code": "SESSION_EXPIRED"}})
         if request.url.path == "/v1/officer/call":
-            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4})
+            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face})
+        if request.url.path == "/v1/officer/face":
+            return httpx.Response(200, json={"number": 1, "room": "call_1_face_1", "url": "wss://rtc.test", "officer_token": "officer-ticket", "provider_token": "provider-ticket"})
         body = json.loads(request.content)
+        if request.url.path == "/v1/officer/face/ended":
+            self.face_ended.append(body)
+            self.face = None
+            return httpx.Response(204)
         self.used.append(body)
         return httpx.Response(200, json={"text": "A person decides."} if body["tool"] == "explain" else {"ok": True})
+
+    def show(self, number: int = 1, seconds: float = 600) -> None:
+        self.face = {"number": number, "ends_at": (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()}
 
     def api(self) -> OfficerApi:
         return OfficerApi("http://api", "secret", httpx.MockTransport(self))
@@ -241,7 +252,7 @@ def test_every_language_is_complete() -> None:
 GOOD = {"KYC_API_ORIGIN": "http://api:8080", "OFFICER_SPEECH": "azure", "OFFICER_LLM": "google", "AZURE_SPEECH_KEY": "k", "AZURE_SPEECH_REGION": "r", "GOOGLE_API_KEY": "k", "GOOGLE_MODEL": "m"}
 
 
-@pytest.mark.parametrize("change", [{"KYC_API_ORIGIN": ""}, {"OFFICER_SPEECH": ""}, {"OFFICER_SPEECH": "azure,other"}, {"AZURE_SPEECH_KEY": ""}, {"OFFICER_LLM": "google,openai"}, {"OFFICER_SPEECH": "elevenlabs", "ELEVEN_API_KEY": "k"}])
+@pytest.mark.parametrize("change", [{"KYC_API_ORIGIN": ""}, {"OFFICER_SPEECH": ""}, {"OFFICER_SPEECH": "azure,other"}, {"AZURE_SPEECH_KEY": ""}, {"OFFICER_LLM": "google,openai"}, {"OFFICER_SPEECH": "elevenlabs", "ELEVEN_API_KEY": "k"}, {"OFFICER_FACE": "other"}, {"OFFICER_FACE": "liveavatar", "LIVEAVATAR_API_KEY": "k"}])
 def test_an_incomplete_configuration_stops_the_start(change: dict[str, str]) -> None:
     assert settings(GOOD).speech == ("azure",)
     with pytest.raises(SystemExit):

@@ -147,5 +147,18 @@
   "call.ended": "The call has ended. Continue here on the page.",
   "call.failed": "A call is not possible right now. Continue here on the page; nothing is lost.",
   "call.blocked": "The browser may not use the microphone. Allow it in the browser’s site settings, or continue without a call.",
-  "call.limit": "No more calls are possible today. Continue here on the page, or use “Help or another way”."
+  "call.limit": "No more calls are possible today. Continue here on the page, or use “Help or another way”.",
+  "video.title": "Get help in a video call",
+  "video.text": "The assistant appears as a computer-made face. It is not a real person. Your own camera is not sent.",
+  "video.privacy": "Another outside service creates the picture. It receives only the assistant’s voice, not yours.",
+  "video.label": "The AI assistant’s picture",
+  "video.starting": "The assistant’s picture is on its way…",
+  "video.show": "Show the assistant",
+  "video.hide": "Voice only",
+  "video.gone": "The assistant’s picture is not available right now. The call continues by voice.",
+  "video.network": "Your connection is too weak for the picture. The call continues by voice.",
+  "video.limit": "The time with a picture is used up. The call continues by voice.",
+  "connection.good": "The connection is good",
+  "connection.weak": "Weak connection",
+  "connection.lost": "Connection lost. Trying again…"
 }

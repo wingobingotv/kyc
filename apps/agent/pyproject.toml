@@ -9,6 +9,7 @@ dependencies = [
   "livekit-plugins-azure==1.9.7",
   "livekit-plugins-elevenlabs==1.9.7",
   "livekit-plugins-google==1.9.7",
+  "livekit-plugins-liveavatar==1.9.7",
   "livekit-plugins-openai==1.9.7",
   "httpx2>=2.12,<3",
 ]
@@ -28,7 +29,7 @@ select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF"]
 # Persian and Arabic letters are meant, and sentences stay on one line.
 ignore = ["E501", "RUF001", "RUF002", "RUF003"]
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "ASYNC110"]
+"tests/*" = ["S101", "S105", "ASYNC110"]
 
 [tool.mypy]
 strict = true

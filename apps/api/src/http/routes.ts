@@ -60,7 +60,7 @@ export function routes(app: App): RouteSpec[] {
         reason_code: code.required(),
         workflow_id: text(64).required(),
         language: language.required(),
-        call_mode: Joi.string().valid("video", "voice", "guided").default("guided"),
+        call_mode: Joi.string().valid("video", "voice", "hybrid", "guided").default("guided"),
         required_steps: Joi.array().items(code).max(20),
         due_at: Joi.date().iso(),
         contact: Joi.object({ email: Joi.string().email({ tlds: false }).max(254) }),
@@ -276,7 +276,17 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
 
-    // ---- The voice call: the AI officer. Its credential opens these four routes and nothing else.
+    define<{ on: boolean; reason?: calls.VideoOff }>({
+      method: "POST", path: "/me/call/video", access: ["user"],
+      body: Joi.object({ on: Joi.boolean().required(), reason: Joi.string().valid(...calls.VIDEO_OFF).when("on", { is: true, then: Joi.forbidden(), otherwise: Joi.required() }) }),
+      handler: async ({ caller, body }) => {
+        if (body.on) return { status: 201, body: await calls.showFace(app, userOf(caller)) };
+        await calls.hideFace(app, userOf(caller), body.reason!);
+        return { status: 204 };
+      },
+    }),
+
+    // ---- The call: the AI officer. Its credential opens these six routes and nothing else.
     define({
       method: "GET", path: "/officer/call", access: ["officer"],
       handler: async ({ caller }) => ({ status: 200, body: await calls.officerView(app, officerOf(caller)) }),
@@ -292,6 +302,18 @@ export function routes(app: App): RouteSpec[] {
       method: "POST", path: "/officer/call/left", access: ["officer"], body: Joi.object({ reason: Joi.string().valid(...calls.END_REASONS).required() }),
       handler: async ({ caller, body }) => {
         await calls.officerLeft(app, officerOf(caller), body.reason);
+        return { status: 204 };
+      },
+    }),
+    define({
+      method: "POST", path: "/officer/face", access: ["officer"],
+      handler: async ({ caller }) => ({ status: 200, body: await calls.faceTickets(app, officerOf(caller)) }),
+    }),
+    define<{ number: number; reason: calls.FaceEnd }>({
+      method: "POST", path: "/officer/face/ended", access: ["officer"],
+      body: Joi.object({ number: Joi.number().integer().min(1).max(100).required(), reason: Joi.string().valid(...calls.FACE_ENDS).required() }),
+      handler: async ({ caller, body }) => {
+        await calls.faceEnded(app, officerOf(caller), body.number, body.reason);
         return { status: 204 };
       },
     }),

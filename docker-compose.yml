@@ -31,6 +31,8 @@ x-api-env: &api-env
   LIVEKIT_URL: http://rtc:54207
   LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
   LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+  # Empty: calls have a voice only. See "Video calls" in README.md.
+  OFFICER_FACE: ${OFFICER_FACE:-}
 
 services:
   postgres:
@@ -168,6 +170,10 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OFFICER_FACE: ${OFFICER_FACE:-}
+      LIVEAVATAR_API_KEY: ${LIVEAVATAR_API_KEY:-}
+      LIVEAVATAR_AVATAR_ID: ${LIVEAVATAR_AVATAR_ID:-}
+      LIVEAVATAR_SANDBOX: ${LIVEAVATAR_SANDBOX:-}
     read_only: true
     tmpfs: [/tmp]
     networks: [public]

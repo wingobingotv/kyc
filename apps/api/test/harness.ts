@@ -8,7 +8,7 @@ import pino from "pino";
 import sharp from "sharp";
 import { notConfigured } from "../src/adapters/engines.js";
 import type { Mail } from "../src/adapters/mailer.js";
-import type { CallRooms } from "../src/adapters/rooms.js";
+import type { CallRooms, FaceGuest } from "../src/adapters/rooms.js";
 import { MemoryStorage } from "../src/adapters/storage.js";
 import { asPlatform, type App } from "../src/core/app.js";
 import { totp } from "../src/core/crypto.js";
@@ -46,8 +46,17 @@ export class FakeRooms implements CallRooms {
   async userToken(room: string): Promise<string> {
     return `join-${room}`;
   }
+  readonly faces = new Set<string>();
   async close(room: string): Promise<void> {
     this.briefs.delete(room);
+    this.faces.delete(room);
+  }
+  async openFace(room: string): Promise<void> {
+    if (this.down) throw new Error("down");
+    this.faces.add(room);
+  }
+  async faceToken(room: string, who: FaceGuest): Promise<string> {
+    return `${who}-${room}`;
   }
 }
 
@@ -68,7 +77,7 @@ export class World {
     w.app = {
       config: {
         production: false, host: "127.0.0.1", port: 0, databaseUrl: "", masterKey: randomBytes(32), signingKeyId: "kyc-1", signingKey: generateKeyPairSync("ed25519").privateKey,
-        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, smtpUrl: null, mailFrom: "",
+        apiOrigin: API, webOrigin: WEB, adminOrigin: ADMIN, s3: null, liveKit: null, faces: true, smtpUrl: null, mailFrom: "",
       },
       db: new PrismaClient({ adapter: new PrismaPGlite(w.pg) }),
       storage: w.storage,

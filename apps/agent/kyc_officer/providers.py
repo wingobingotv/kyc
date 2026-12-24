@@ -2,7 +2,7 @@
 
 import os
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,11 +10,14 @@ from typing import Any
 from livekit.agents import llm, stt, tts
 from livekit.plugins import azure, elevenlabs, google, openai
 
+from .face import Face, LiveAvatarFace
+
 VOICES: dict[str, dict[str, dict[str, Any]]] = tomllib.loads(Path(__file__).with_name("voices.toml").read_text("utf-8"))
 
 _NEEDS = {
     "azure": ("AZURE_SPEECH_KEY", "AZURE_SPEECH_REGION"),
     "elevenlabs": ("ELEVEN_API_KEY",),
+    "liveavatar": ("LIVEAVATAR_API_KEY", "LIVEAVATAR_AVATAR_ID"),
     "google": ("GOOGLE_API_KEY", "GOOGLE_MODEL"),
     "openai": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"),
 }
@@ -25,6 +28,7 @@ class Settings:
     api_origin: str
     speech: tuple[str, ...]
     models: tuple[str, ...]
+    face: str | None
     env: Mapping[str, str]
 
 
@@ -46,7 +50,7 @@ def settings(env: Mapping[str, str] = os.environ) -> Settings:
     speech = chosen("OFFICER_SPEECH", ("azure", "elevenlabs"))
     if speech == ("elevenlabs",) and not all(v["elevenlabs"]["voice"] for v in VOICES.values()):
         raise SystemExit("OFFICER_SPEECH is only elevenlabs, but voices.toml has languages without an ElevenLabs voice")
-    return Settings(env["KYC_API_ORIGIN"], speech, chosen("OFFICER_LLM", ("google", "openai")), env)
+    return Settings(env["KYC_API_ORIGIN"], speech, chosen("OFFICER_LLM", ("google", "openai")), chosen("OFFICER_FACE", ("liveavatar",))[0] if env.get("OFFICER_FACE") else None, env)
 
 
 def ears(s: Settings, language: str) -> stt.STT[Any]:
@@ -82,3 +86,10 @@ def mind(s: Settings) -> llm.LLM[Any]:
 
     found = [one(name) for name in s.models]
     return found[0] if len(found) == 1 else llm.FallbackAdapter(found)
+
+
+def face(s: Settings) -> Callable[[], Face] | None:
+    """Makes a new face each time one is shown. None: calls have a voice only."""
+    if not s.face:
+        return None
+    return lambda: LiveAvatarFace(s.env["LIVEAVATAR_API_KEY"], s.env["LIVEAVATAR_AVATAR_ID"], sandbox=s.env.get("LIVEAVATAR_SANDBOX") == "true")

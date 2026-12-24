@@ -23,6 +23,14 @@ export interface Verification {
   steps: { id: string; type: string; done: boolean }[];
   current_step: CurrentStep | null;
   call_available: boolean;
+  /** Null: calls have a voice only. */
+  call_video: VideoOffer | null;
+}
+export interface VideoOffer {
+  from_start: boolean;
+  /** The user may take the face away. */
+  optional: boolean;
+  weak_network_seconds: number;
 }
 export interface StepProps {
   view: Verification;

@@ -37,7 +37,7 @@ async def main(language: str) -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         step = {"type": "DOCUMENT_FRONT", "instruction": "The user photographs the front of the document. Dark, plain surface, all four corners in the frame, no reflections, hold still, press the button.", "problem": None, "attempts_left": 5}
         if request.method == "GET":
-            return httpx.Response(200, json={"language": language, "platform": "WingoBingo", "ends_at": (datetime.now(UTC) + timedelta(minutes=20)).isoformat(), "open": True, "step": step, "steps_left": 4})
+            return httpx.Response(200, json={"language": language, "platform": "WingoBingo", "ends_at": (datetime.now(UTC) + timedelta(minutes=20)).isoformat(), "open": True, "step": step, "steps_left": 4, "face": None})
         body = json.loads(request.content)
         print(f"    [{' '.join(body.values())}]")
         if body["tool"] == "get_current_step":

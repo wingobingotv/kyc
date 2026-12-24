@@ -1,1 +1,5 @@
 @import "@kyc/ui/styles.css";
+
+/* The officer's voice, while it has no face. */
+@keyframes wave { 50% { transform: scaleY(0.35); } }
+.wave { animation: wave 0.9s ease-in-out infinite; }
