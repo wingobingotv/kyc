@@ -93,7 +93,9 @@ export async function sendNotifications(app: App): Promise<number> {
       const { externalUser } = n.case;
       const waiting = USER_STATUSES.includes(n.case.status);
       const wantsUser = ["INVITATION", "REMINDER", "RESUBMISSION"].includes(n.kind);
-      const skip = !externalUser.emailEnc ? "NO_ADDRESS" : !app.mailer.configured ? "MAIL_NOT_CONFIGURED" : wantsUser && !waiting ? "NO_LONGER_NEEDED" : null;
+      const to = externalUser.emailEnc && cipherFor(app, tenant).readText(externalUser.emailEnc, `user:${externalUser.id}:email`);
+      // Players of WingoBingo's partners have a made-up address that ends in `.invalid`. It must never reach a provider.
+      const skip = !to || /\.invalid$/i.test(to) ? "NO_ADDRESS" : !app.mailer.configured ? "MAIL_NOT_CONFIGURED" : wantsUser && !waiting ? "NO_LONGER_NEEDED" : null;
       if (skip) {
         await tx.notification.update({ where: { id: n.id }, data: { status: "SUPPRESSED", lastError: skip } });
         return null;
@@ -105,8 +107,7 @@ export async function sendNotifications(app: App): Promise<number> {
         await tx.invitation.create({ data: { id: uuid(), tenantId: tenant.id, caseId: n.case.id, tokenHash: new Uint8Array(hash), expiresAt } });
         link = `${app.config.webOrigin}/verify/${token}`;
       }
-      const to = cipherFor(app, tenant).readText(externalUser.emailEnc!, `user:${externalUser.id}:email`);
-      return { caseId: n.case.id, ...renderMail(n.kind as MailKind, n.case.language, to, { platform: tenant.name, link, dueAt: n.case.dueAt }) };
+      return { caseId: n.case.id, ...renderMail(n.kind as MailKind, n.case.language, to!, { platform: tenant.name, link, dueAt: n.case.dueAt }) };
     });
     if (!mail) continue;
     const { caseId, ...message } = mail;

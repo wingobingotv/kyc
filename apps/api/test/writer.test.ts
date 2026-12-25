@@ -49,6 +49,15 @@ describe("the language model of the server", () => {
   });
 });
 
+describe("e-mail", () => {
+  it("needs only the key, and only the worker gets it", () => {
+    expect(loadConfig(env({ BREVO_API_KEY: "", BREVO_FROM_EMAIL: "", BREVO_FROM_NAME: "", BREVO_REPLY_TO: "" })).brevo).toBeNull();
+    expect(loadConfig(env({ BREVO_API_KEY: " k ", BREVO_FROM_EMAIL: "", BREVO_FROM_NAME: "", BREVO_REPLY_TO: "" })).brevo).toEqual({ key: "k", from: { name: "WingoBingo KYC", email: "noreply@wingobingo.tv" }, replyTo: null });
+    const { services } = parse(file("docker-compose.yml"), { merge: true });
+    expect(Object.keys(services).filter((s) => "BREVO_API_KEY" in (services[s].environment ?? {}))).toEqual(["worker"]);
+  });
+});
+
 describe("asking it", () => {
   let server: http.Server | null = null;
   afterEach(() => { server?.close(); server = null; });

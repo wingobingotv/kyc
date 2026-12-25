@@ -1,7 +1,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import pino from "pino";
 import { elevenLabs, notConfigured, ownEngine } from "./adapters/engines.js";
-import { smtpMailer } from "./adapters/mailer.js";
+import { brevoMailer } from "./adapters/mailer.js";
 import { liveKitRooms } from "./adapters/rooms.js";
 import { S3Storage } from "./adapters/storage.js";
 import { httpsSender } from "./adapters/webhookSender.js";
@@ -17,7 +17,7 @@ export function bootstrap(name: string): App {
     config,
     db: new PrismaClient({ adapter: new PrismaPg({ connectionString: config.databaseUrl }) }),
     storage: new S3Storage(config.s3!),
-    mailer: smtpMailer(config.smtpUrl, config.mailFrom),
+    mailer: brevoMailer(config.brevo),
     webhooks: httpsSender,
     rooms: config.liveKit ? liveKitRooms(config.liveKit) : null,
     engines: own?.engines ?? notConfigured,

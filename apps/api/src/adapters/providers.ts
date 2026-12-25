@@ -1,4 +1,5 @@
 import type { Config } from "../core/config.js";
+import { BREVO } from "./mailer.js";
 
 /** The outside and inside services that a platform can depend on. */
 export const PROVIDERS = ["google", "openai", "azure", "elevenlabs", "liveavatar", "engine", "writer", "media", "mail"] as const;
@@ -75,6 +76,9 @@ const CHECKS: Record<Provider, (config: Config, ask: Ask, send: typeof fetch) =>
   // Only the one that runs beside this service. Until its model is downloaded and loaded, it does not answer.
   writer: ({ writer }, _ask, send) => (writer?.health ? () => alive(writer.health!, send).catch(() => { throw failure("NOT_READY"); }) : null),
   media: ({ liveKit }, _ask, send) => liveKit && (() => alive(liveKit.url, send)),
-  // Whether mail arrives shows only in the notifications of the cases. Asking the server would need a letter.
-  mail: ({ smtpUrl }) => smtpUrl === null ? null : async () => ({}),
+  // Shows that the key and this server's address are accepted. Whether the sender is allowed and mail arrives shows only in the notifications of the cases.
+  mail: ({ brevo }, ask) => brevo && (async () => {
+    await ask(`${BREVO}/account`, { "api-key": brevo.key });
+    return {};
+  }),
 };

@@ -48,7 +48,7 @@ The server needs Docker with Compose, nginx and certbot, for the engine 4 proces
    ```bash
    ./infra/new-env.sh
    ```
-   It prints `.env written`. Set `SMTP_URL` in `.env` (without it no e-mail is sent). Copy `KYC_MASTER_KEY` to your password manager now: without it, no stored file or name can ever be read again.
+   It prints `.env written`. Set `BREVO_API_KEY` in `.env` (without it no e-mail is sent; see [E-mail](#e-mail)). Copy `KYC_MASTER_KEY` to your password manager now: without it, no stored file or name can ever be read again.
 
 3. **Start.**
    ```bash
@@ -392,9 +392,35 @@ On the reviewers' site. What a person sees depends on the role:
 
 **Keys stay in `.env`.** The pages show only whether a service is set up and answers. After a new key: `docker compose up -d`, then **Test** under **Settings**, **Services**. Everything else on these pages counts without a restart: for calls from the next call on.
 
-**Costs** are our own count, multiplied by the prices that you enter from your contracts. Without a price the page says **Price missing**, never zero. At 80% and 100% of the monthly budget the administrators get an e-mail (needs `SMTP_URL`). Calls are never stopped.
+**Costs** are our own count, multiplied by the prices that you enter from your contracts. Without a price the page says **Price missing**, never zero. At 80% and 100% of the monthly budget the administrators get an e-mail (needs `BREVO_API_KEY`). Calls are never stopped.
 
 **Rules.** The platform sends what has happened to `POST /v1/risk-events` (see `docs/openapi.yaml`). A new rule should first be on **Only watch**. No rule can reject anyone, and nobody gets a second open case.
+
+## E-mail
+
+Invitations, reminders, results and budget warnings go through Brevo's HTTP API, as in the Admin API. Only the `worker` has the key. In `.env`:
+
+```
+BREVO_API_KEY=
+BREVO_FROM_EMAIL=noreply@wingobingo.tv
+BREVO_FROM_NAME=WingoBingo KYC
+BREVO_REPLY_TO=
+```
+
+1. **Key.** The Admin API's key works. A key of its own is better: it can be withdrawn without stopping the other services.
+2. **Server address.** Brevo can refuse calls from addresses it does not know. If this server is not the Admin API's server, add its public address in Brevo under **Settings**, **Security**, **Authorized IPs**.
+3. **Sender.** The address or its domain must be allowed in Brevo.
+4. `docker compose up -d`, then **Settings**, **Services**, **Email**, **Test**. "The key was refused" means the key or the server address. The test sends nothing, so also create a case with your own address and see that the invitation arrives.
+
+An e-mail that fails is tried again five times within about nine hours. No page shows the reason yet; this does:
+
+```bash
+docker compose exec postgres psql -U kyc_owner -d kyc -c "SELECT kind, status, attempts, last_error, sent_at FROM notifications ORDER BY next_attempt_at DESC LIMIT 10"
+```
+
+`BREVO_401` is the key or the server address, `BREVO_400` usually the sender or the recipient, `MAIL_NOT_CONFIGURED` a missing key.
+
+**Brevo changes the links in e-mails** to count clicks, and offers no setting against it in the API (from Brevo's community forum; look at the first real e-mail). Our link opens no session and names nobody, so whoever sees it cannot open a case. Brevo does learn who got a verification e-mail and clicked: name it in the DPIA.
 
 ## Reports
 

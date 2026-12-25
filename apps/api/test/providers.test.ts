@@ -43,11 +43,13 @@ describe("whether the services answer", () => {
     const config: Config = w.app.config;
     config.providers = { google: { key: SECRET }, openai: { key: SECRET, url: "https://models.test/v1" }, azure: { key: SECRET, region: "westeurope" }, liveAvatar: { key: SECRET } };
     config.elevenLabsKey = SECRET;
+    config.brevo = { key: SECRET, from: { name: "KYC", email: "noreply@wingobingo.tv" }, replyTo: null };
   };
   const answers: Record<string, [number, unknown]> = {
     "generativelanguage.googleapis.com": [200, { models: [{ name: "models/quick-1", displayName: "Quick", supportedGenerationMethods: ["generateContent"] }, { name: "models/embed", displayName: "E", supportedGenerationMethods: ["embedContent"] }] }],
     "models.test": [401, { error: `bad key ${SECRET}` }],
     "westeurope.tts.speech.microsoft.com": [200, [{ ShortName: "fa-IR-DilaraNeural", DisplayName: "Dilara", Gender: "Female", Locale: "fa-IR", Status: "GA" }, { ShortName: "de-DE-X", DisplayName: "X", Gender: "Male", Locale: "de-DE", Status: "GA" }]],
+    "api.brevo.com": [200, { email: "owner@wingobingo.test", companyName: "W" }],
     "api.elevenlabs.io": [200, { voices: [{ voice_id: "v1", name: "Anna" }] }],
     "api.liveavatar.com": [200, { data: { results: [{ id: "a1", name: "Mia", status: "ACTIVE", is_expired: false }, { id: "a2", name: "Old", status: "ACTIVE", is_expired: true }] } }],
   };
@@ -69,6 +71,9 @@ describe("whether the services answer", () => {
     expect(now.azure.offers.voices.map((v: { id: string }) => v.id)).toEqual(["fa-IR-DilaraNeural"]);
     expect(now.liveavatar.offers.avatars.every((v: { id: string }) => v.id === "a1")).toBe(true);
     expect(now.engine).toMatchObject({ configured: false, ok: null });
+    // Only that it answers, nothing about the account.
+    expect(now.mail).toMatchObject({ configured: true, ok: true, offers: {} });
+    expect(JSON.stringify(now)).not.toContain("owner@");
     expect(JSON.stringify(now)).not.toContain(SECRET);
     // Only questions, and no key in an address.
     expect(asked.every((a) => a.method === "GET" && !a.url.includes(SECRET))).toBe(true);

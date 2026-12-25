@@ -1,5 +1,6 @@
 import { createPrivateKey, type KeyObject } from "node:crypto";
 import Joi from "joi";
+import type { BrevoConfig } from "../adapters/mailer.js";
 import type { WriterConfig } from "../adapters/writer.js";
 
 export interface Config {
@@ -32,8 +33,8 @@ export interface Config {
   };
   /** Writes sentences for reports. Null: reports hold findings only. */
   writer: WriterConfig | null;
-  smtpUrl: string | null;
-  mailFrom: string;
+  /** Sends the e-mails. The worker has the key; the API does not. Null: no e-mail is sent. */
+  brevo: BrevoConfig | null;
 }
 
 const origin = Joi.string().uri({ scheme: ["https", "http"] }).custom((value: string) => new URL(value).origin);
@@ -83,8 +84,11 @@ const schema = Joi.object({
   WRITER_API_KEY: Joi.string().empty(""),
   // Nobody may forget it by accident: another company's server has to be called one.
   WRITER_OUTSIDE: Joi.boolean().empty("").when("WRITER_URL", { is: Joi.exist(), then: Joi.required() }),
-  SMTP_URL: Joi.string().uri({ scheme: ["smtp", "smtps"] }).allow("").optional(),
-  MAIL_FROM: Joi.string().default("WingoBingo KYC <no-reply@kyc.wingobingo.tv>"),
+  // The same names as in the Admin API. See "E-mail" in README.md.
+  BREVO_API_KEY: Joi.string().trim().empty(""),
+  BREVO_FROM_EMAIL: Joi.string().trim().email({ tlds: false }).empty("").default("noreply@wingobingo.tv"),
+  BREVO_FROM_NAME: Joi.string().trim().max(70).empty("").default("WingoBingo KYC"),
+  BREVO_REPLY_TO: Joi.string().trim().email({ tlds: false }).empty(""),
 }).unknown(true);
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -133,7 +137,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     },
     writer: value.WRITER_URL ? { url: value.WRITER_URL.replace(/\/$/, ""), key: value.WRITER_API_KEY ?? null, model: value.WRITER_MODEL, outside: value.WRITER_OUTSIDE }
       : value.OWN_WRITER !== "off" ? { url: `${value.OWN_WRITER_URL}/v1`, key: null, model: value.OWN_WRITER, outside: false, health: `${value.OWN_WRITER_URL}/health` } : null,
-    smtpUrl: value.SMTP_URL || null,
-    mailFrom: value.MAIL_FROM,
+    brevo: value.BREVO_API_KEY ? { key: value.BREVO_API_KEY, from: { name: value.BREVO_FROM_NAME, email: value.BREVO_FROM_EMAIL }, replyTo: value.BREVO_REPLY_TO ?? null } : null,
   };
 }

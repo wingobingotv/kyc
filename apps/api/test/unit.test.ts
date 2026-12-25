@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { brevoMailer } from "../src/adapters/mailer.js";
 import { isPublicAddress } from "../src/adapters/webhookSender.js";
 import { base32, hashPassword, open, seal, TenantCipher, totp, uuid, verifyPassword, verifyTotp } from "../src/core/crypto.js";
 import { INBOUND, OUTBOUND, readSignatureHeaders, signRequest, verifySignature } from "../src/core/signing.js";
@@ -142,6 +143,24 @@ describe("mail", () => {
       expect(mail.html).not.toContain("<b>P</b>");
       expect(mail.html).toContain(["fa-IR", "ar"].includes(language) ? 'dir="rtl"' : 'dir="ltr"');
     }
+  });
+  it("goes to Brevo with the text and the sender, and an error holds no address", async () => {
+    const mail = { to: "a@b.test", subject: "S", text: "T", html: "<p>H</p>" };
+    const config = { key: "secret", from: { name: "KYC", email: "noreply@wingobingo.tv" }, replyTo: null };
+    let sent: { url: string; init: RequestInit } | null = null;
+    const answer = (status: number, body: unknown): typeof fetch => async (url, init) => { sent = { url: String(url), init: init! }; return new Response(JSON.stringify(body), { status }); };
+    await brevoMailer(config, answer(201, { messageId: "<1@x>" })).send(mail);
+    expect(sent!.url).toBe("https://api.brevo.com/v3/smtp/email");
+    expect(sent!.init.headers).toMatchObject({ "api-key": "secret" });
+    expect(JSON.parse(String(sent!.init.body))).toEqual({ sender: config.from, to: [{ email: "a@b.test" }], subject: "S", htmlContent: "<p>H</p>", textContent: "T" });
+    await brevoMailer({ ...config, replyTo: "help@b.test" }, answer(201, { messageId: "<1@x>" })).send(mail);
+    expect(JSON.parse(String(sent!.init.body)).replyTo).toEqual({ email: "help@b.test" });
+
+    const fails = (send: typeof fetch): Promise<unknown> => brevoMailer(config, send).send(mail).then(() => null, (err: Error & { code: string }) => [err.code, err.message]);
+    expect(await fails(answer(400, { message: "a@b.test is not valid" }))).toEqual(["BREVO_400", "BREVO_400"]);
+    expect(await fails(answer(201, {}))).toEqual(["BREVO_NO_MESSAGE_ID", "BREVO_NO_MESSAGE_ID"]);
+    expect(await fails(async () => { throw new TypeError("fetch failed"); })).toEqual(["BREVO_NOT_REACHED", "BREVO_NOT_REACHED"]);
+    expect(brevoMailer(null).configured).toBe(false);
   });
   it("keeps the same keys in every language file", () => {
     const keys = (l: string): string => JSON.stringify(Object.entries(JSON.parse(readFileSync(new URL(`../src/email/copy/${l}.json`, import.meta.url), "utf8")) as object).map(([k, v]) => [k, typeof v === "object" ? Object.keys(v as object) : "text"]).sort());

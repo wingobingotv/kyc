@@ -24,8 +24,6 @@ x-api-env: &api-env
   API_ORIGIN: ${API_ORIGIN:?run infra/new-env.sh}
   WEB_ORIGIN: ${WEB_ORIGIN:?run infra/new-env.sh}
   ADMIN_ORIGIN: ${ADMIN_ORIGIN:?run infra/new-env.sh}
-  SMTP_URL: ${SMTP_URL:-}
-  MAIL_FROM: ${MAIL_FROM:-WingoBingo KYC <no-reply@kyc.wingobingo.tv>}
   # Empty: no voice calls. See "Voice calls" in README.md.
   LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-}
   LIVEKIT_URL: http://rtc:54207
@@ -107,7 +105,7 @@ services:
     image: kyc-api
     build: { context: ., target: api }
     command: ["node", "--enable-source-maps", "dist/worker.js"]
-    # It alone asks the services whether they answer, and it alone writes reports. The API, which the internet reaches, does not get these keys.
+    # It alone asks the services whether they answer, it alone writes reports, and it alone sends e-mail. The API, which the internet reaches, does not get these keys.
     environment:
       <<: *api-env
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
@@ -117,6 +115,11 @@ services:
       AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
       LIVEAVATAR_API_KEY: ${LIVEAVATAR_API_KEY:-}
       WRITER_API_KEY: ${WRITER_API_KEY:-}
+      # Empty key: no e-mail is sent. See "E-mail" in README.md.
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_FROM_EMAIL: ${BREVO_FROM_EMAIL:-}
+      BREVO_FROM_NAME: ${BREVO_FROM_NAME:-}
+      BREVO_REPLY_TO: ${BREVO_REPLY_TO:-}
     read_only: true
     tmpfs: [/tmp]
     # It takes each finished file from here, encrypts it into the object storage and deletes it.

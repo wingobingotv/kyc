@@ -92,10 +92,11 @@ describe("mail", () => {
     expect(await status(case_id)).toBe("INVITED");
 
     await create("silent", { contact: undefined });
+    await create("partner", { contact: { email: "p1@partner-player.invalid" } });
     await sendNotifications(w.app);
     expect(w.mails).toHaveLength(1);
     const rows = await w.read((tx) => tx.notification.findMany({ orderBy: { id: "asc" } }));
-    expect(rows.map((n) => [n.status, n.lastError])).toEqual([["SENT", null], ["SUPPRESSED", "NO_ADDRESS"]]);
+    expect(rows.map((n) => [n.status, n.lastError])).toEqual([["SENT", null], ["SUPPRESSED", "NO_ADDRESS"], ["SUPPRESSED", "NO_ADDRESS"]]);
   });
 
   it("reminds once per moment, and not somebody who has finished", async () => {

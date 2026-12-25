@@ -20,4 +20,4 @@ ed25519() { openssl genpkey -algorithm ed25519 | openssl base64 -A; }
   done < .env.example
 } > .env.new
 mv .env.new .env
-echo ".env written. Set SMTP_URL in it, and keep a copy of KYC_MASTER_KEY in your password manager."
+echo ".env written. Set BREVO_API_KEY in it, and keep a copy of KYC_MASTER_KEY in your password manager."
