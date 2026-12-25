@@ -40,7 +40,11 @@ export interface RecorderState {
   durationMs: number;
   sizeBytes: number;
 }
-/** `face` is the outside provider: it sends, and receives nothing. The other two only watch. */
+/**
+ * `face` is the outside provider: only it sends sound and a picture. The other two only watch.
+ * LiveAvatar refuses a ticket that may not also subscribe and send messages. There is nothing for it to receive, because
+ * nobody else can send into this room, and nobody reads messages here.
+ */
 export type FaceGuest = "user" | "officer" | "face";
 
 export interface LiveKitSettings {
@@ -102,7 +106,7 @@ export function liveKitRooms(settings: LiveKitSettings): CallRooms {
     openFace: async (room) => void (await rooms.createRoom({ name: room, maxParticipants: 3, ...EMPTY })),
     faceToken: (room, who) => {
       const token = new AccessToken(settings.apiKey, settings.apiSecret, { identity: who, ttl: JOIN_SECONDS });
-      token.addGrant({ roomJoin: true, room, canSubscribe: who !== "face", canPublish: who === "face", canPublishData: false, canUpdateOwnMetadata: false });
+      token.addGrant({ roomJoin: true, room, canSubscribe: true, canPublish: who === "face", canPublishData: who === "face", canUpdateOwnMetadata: false });
       return token.toJwt();
     },
     record: async (room, what) => (await recorders.startEgress(recordingRequest(room, what))).egressId,

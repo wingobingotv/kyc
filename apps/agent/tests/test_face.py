@@ -196,10 +196,13 @@ class LiveAvatar:
         self.socket: web.WebSocketResponse | None = None
         self.picture: Callable[[], None] = lambda: None
         self.url = ""
+        self.refusal = ""
 
     async def post(self, request: web.Request) -> web.Response:
         self.requests.append((request.path, await request.json()))
         self.headers.append(str(request.headers))
+        if self.refusal:
+            return web.json_response({"code": 4000, "data": None, "message": self.refusal}, status=422)
         return web.json_response({"code": 100, "data": {"session_id": "s1", "session_token": "t1", "ws_url": f"{self.url}/ws"}})
 
     async def talk(self, request: web.Request) -> web.WebSocketResponse:
@@ -246,7 +249,7 @@ async def test_the_service_gets_our_ticket_and_the_officers_voice_and_nothing_el
         await on.session.say("Hello.")
         kyc.step = None
         assert await on.attending == "CASE_FINISHED"
-    # The ticket is the one the API made for the face's own room, where its holder can only send.
+    # The ticket is the one the API made for the face's own room, where nobody else can send.
     assert service.requests[0] == ("/token", {"mode": "LITE", "avatar_id": "avatar-1", "is_sandbox": False, "livekit_config": {"livekit_room": "call_1_face_1", "livekit_url": "wss://rtc.test", "livekit_client_token": "provider-ticket"}})
     assert service.paths() == ["/token", "/start", "/stop"]
     # Sound and signals. No words, no name, no step, no key of ours.
@@ -283,6 +286,19 @@ async def test_a_service_that_refuses_is_no_reason_to_end_the_call() -> None:
         await until(lambda: kyc.face_ended == [{"number": 1, "reason": "PROVIDER_FAILURE"}])
         await speak(on, on.call)
         assert not on.attending.done()
+
+
+@pytest.mark.parametrize(("refusal", "shown"), [("Input token needs canSubscribe", "HTTP 422"), ("Bad token eyJhbGciOi.secret", "HTTP 422 (not shown)")])
+async def test_the_log_says_why_the_service_refused(refusal: str, shown: str, caplog: pytest.LogCaptureFixture) -> None:
+    kyc = Kyc()
+    kyc.show()
+    async with liveavatar() as service, scene(kyc, lambda: LiveAvatarFace("key", "avatar-1", url=service.url)) as on:
+        service.refusal = refusal
+        await until(lambda: kyc.face_ended == [{"number": 1, "reason": "PROVIDER_FAILURE"}])
+        await speak(on, on.call)
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("no face"))
+    assert shown in line
+    assert (refusal in line) == ("eyJ" not in refusal)
 
 
 # ---- When the voice moves

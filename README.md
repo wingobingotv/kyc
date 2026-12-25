@@ -293,7 +293,7 @@ The officer gets a face. Voice calls must work first. The face comes from LiveAv
 
 | What happens | Where to look |
 |---|---|
-| "The assistant's picture is not available right now" | `docker compose logs officer | grep -i face` |
+| "The assistant's picture is not available right now" | `docker compose logs officer | grep "no face"` gives LiveAvatar's reason. The account also needs credits |
 | The same every time, after 15 seconds | LiveAvatar must reach `wss://rtc.kyc.wingobingo.tv` and the two sound ports from outside |
 | No button **Show the assistant** | Was the case made with `video` or `hybrid`? Did step 4 say `No video yet`? |
 

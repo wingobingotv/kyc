@@ -1,6 +1,6 @@
 """The officer's face: an outside service that turns the officer's voice into a moving picture.
 
-The service gets a ticket to a room of its own, where it can only send, and the officer's sound. It never enters the
+The service gets a ticket to a room of its own, where nobody else can send, and the officer's sound. It never enters the
 call, so it cannot hear the user or read the captions. Another service needs only the three methods of `Face`.
 """
 
@@ -15,7 +15,7 @@ from typing import Any, Protocol, cast
 import aiohttp
 import httpx2 as httpx
 from livekit import rtc
-from livekit.agents import AgentSession
+from livekit.agents import AgentSession, APIStatusError
 from livekit.agents.utils import aio, wait_for_track_publication
 from livekit.agents.voice.io import AudioOutput
 from livekit.plugins.liveavatar import AvatarSession
@@ -128,6 +128,14 @@ async def join(url: str, ticket: Ticket) -> rtc.Room:
     room = rtc.Room()
     await room.connect(url, ticket.officer_token, rtc.RoomOptions(auto_subscribe=False))
     return room
+
+
+def _why(error: Exception) -> str:
+    """What the service says, for example that the account has no credits. Never an answer that repeats a ticket."""
+    if not isinstance(error, APIStatusError):
+        return type(error).__name__
+    said = str(error.body)[:300]
+    return f"HTTP {error.status_code} {'(not shown)' if 'eyJ' in said else said}"
 
 
 async def _silent(sound: AudioOutput) -> None:
@@ -248,7 +256,7 @@ class Stage:
             reason = None
             raise
         except Exception as error:
-            log.warning("no face: %s", type(error).__name__)
+            log.warning("no face: %s", _why(error))
         finally:
             if self._showing is asyncio.current_task():
                 self._showing = None

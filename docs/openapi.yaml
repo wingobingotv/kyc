@@ -277,7 +277,7 @@ paths:
       responses: { "204": { description: Ended }, default: { $ref: "#/components/responses/Error" } }
   /officer/face:
     post:
-      summary: Tickets for the room of the officer's face. The provider's ticket can send and receives nothing
+      summary: Tickets for the room of the officer's face. Only the provider can send into it, so it has nothing to receive
       security: [{ officerCall: [] }]
       responses: { "200": { description: Tickets, content: { application/json: { schema: { type: object, required: [number, room, url, officer_token, provider_token], properties: { number: { type: integer }, room: { type: string }, url: { type: string, format: uri }, officer_token: { type: string }, provider_token: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /officer/face/ended:

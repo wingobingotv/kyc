@@ -53,11 +53,11 @@ it("reads what the recorder says about its file", async () => {
   expect(await rooms.recorder("EG_2")).toBeNull();
   expect(await rooms.isRecorded("call_1")).toBeNull();
 });
-it("lets the provider of the face send into its own room, and receive nothing", async () => {
+it("lets only the provider of the face send into its own room, with the rights that LiveAvatar insists on", async () => {
   const video = async (who: FaceGuest): Promise<unknown> => (await new TokenVerifier("kyc", SECRET).verify(await rooms.faceToken("call_1_face_1", who))).video;
-  const base = { roomJoin: true, room: "call_1_face_1", canPublishData: false, canUpdateOwnMetadata: false };
-  expect(await video("face")).toEqual({ ...base, canSubscribe: false, canPublish: true });
-  for (const who of ["user", "officer"] as const) expect(await video(who)).toEqual({ ...base, canSubscribe: true, canPublish: false });
+  const base = { roomJoin: true, room: "call_1_face_1", canSubscribe: true, canUpdateOwnMetadata: false };
+  expect(await video("face")).toEqual({ ...base, canPublish: true, canPublishData: true });
+  for (const who of ["user", "officer"] as const) expect(await video(who)).toEqual({ ...base, canPublish: false, canPublishData: false });
 });
 it("gives the user a short ticket for one room, for the microphone and nothing else", async () => {
   const claims = await new TokenVerifier("kyc", SECRET).verify(await rooms.userToken("call_1"));
