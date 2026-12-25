@@ -167,13 +167,16 @@ paths:
     get:
       summary: Everything the current screen needs
       security: [{ userSession: [] }]
-      description: "`reading` holds what was read from the document while the details are being confirmed. `current_step.checking` is true while a declaration is being checked; ask again every few seconds. With `current_step.alternative` the step can be left to a person."
+      description: >-
+        `reading` holds what was read from the document while the details are being confirmed. `current_step.checking` is true while a declaration is being checked; ask again every few seconds. With `current_step.alternative` the step can be left to a person.
+        `call` is null when the case has no AI assistant. Otherwise: `start` (chat, voice or video: what the platform asked for), `modes` (everything the user may change to, each with `recording`, the terms of what is recorded of it, or null),
+        `ready` (false until the privacy notice has been accepted), `agreed` (the user has agreed to `start`, so the page starts it without another question) and `weak_network_seconds`.
       responses: { "200": { description: "Case, steps and current step" }, default: { $ref: "#/components/responses/Error" } }
   /me/steps/{stepId}/consents:
     post:
-      summary: Privacy (required) and face check (may be declined)
+      summary: Privacy (required), face check (may be declined) and the AI assistant (may be declined)
       security: [{ userSession: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [privacy, biometric, language], properties: { privacy: { type: boolean }, biometric: { type: boolean }, language: { $ref: "#/components/schemas/Language" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [privacy, biometric, language], properties: { privacy: { type: boolean }, biometric: { type: boolean }, assistant: { type: boolean, default: false, description: "The user agreed, on the page that says what it uses, to the session named in `call.start`. It then starts by itself. Without effect in a case that has no assistant" }, language: { $ref: "#/components/schemas/Language" } } } } } }
       responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
   /me/steps/{stepId}/device-check:
     post:
@@ -236,21 +239,21 @@ paths:
       responses: { "202": { description: Reviewers will see it }, default: { $ref: "#/components/responses/Error" } }
   /me/call:
     post:
-      summary: Start a voice call with the AI officer. A call that is still open is replaced
+      summary: Start a chat, a voice call or a video call with the AI officer. A session that is still open ends
       description: >-
-        Possible when `call_available` in `/me/verification` is true. At most ten in 24 hours, and 20 minutes each or less. The steps on the screen never depend on it.
-        When `call_recording` there is not null, the user is asked about it. An answer to other terms than the current ones is refused with RECORDING_CHANGED, and no recording where one is required with RECORDING_REQUIRED.
+        Possible when `call.ready` in `/me/verification` is true, for each mode in `call.modes`. Each mode is a session of its own: a change of mode is a new one. At most thirty in 24 hours, and 20 minutes each or less. The steps on the screen never depend on it.
+        When `recording` of the mode is not null, the user is asked about it. An answer to other terms than the current ones is refused with RECORDING_CHANGED, and no recording where one is required with RECORDING_REQUIRED. A chat is never recorded.
       security: [{ userSession: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [consent, language], properties: { consent: { type: boolean, const: true, description: Speech goes to an outside speech service }, language: { $ref: "#/components/schemas/Language" }, recording: { type: [string, "null"], maxLength: 64, default: null, description: "`call_recording.terms`, when the user agreed to exactly that. Otherwise null, and nothing is recorded" } } } } } }
-      responses: { "201": { description: "Address and ticket for the media server. The ticket allows the microphone and nothing else, and works for 10 minutes", content: { application/json: { schema: { type: object, required: [url, token], properties: { url: { type: string, format: uri }, token: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [consent, language], properties: { consent: { type: boolean, const: true, description: What is said or written goes to outside speech and language services }, language: { $ref: "#/components/schemas/Language" }, recording: { type: [string, "null"], maxLength: 64, default: null, description: "`recording.terms` of the mode, when the user agreed to exactly that. Otherwise null, and nothing is recorded" }, mode: { type: [string, "null"], enum: [chat, voice, video, null], default: null, description: "Null: `call.start`" } } } } } }
+      responses: { "201": { description: "Address and ticket for the media server. The ticket of a call allows the microphone, that of a chat typed messages. Neither allows anything else, and both work for 10 minutes", content: { application/json: { schema: { type: object, required: [url, token, mode], properties: { url: { type: string, format: uri }, token: { type: string }, mode: { type: string, enum: [chat, voice, video] } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /me/call/end:
     post: { summary: Hang up. Also fine when no call is open, security: [{ userSession: [] }], responses: { "204": { description: Ended }, default: { $ref: "#/components/responses/Error" } } }
   /me/call/video:
     post:
-      summary: Show or hide the officer's face during a call. The call itself goes on
-      description: Possible when `call_video` in `/me/verification` is not null. The face has a media room of its own. Without `fallback_to_voice` in the platform's settings, NETWORK and PROVIDER_FAILURE end the call.
+      summary: Show the officer's face in a video call, or take it away when it cannot be shown. The call itself goes on
+      description: Possible in a session that was started as `video`. The face has a media room of its own. Without `fallback_to_voice` in the platform's settings, NETWORK and PROVIDER_FAILURE end the call. Someone who wants no face starts a voice call.
       security: [{ userSession: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [on], properties: { on: { type: boolean }, reason: { type: string, enum: [USER, NETWORK, PROVIDER_FAILURE], description: "Required when `on` is false, otherwise not allowed. USER only where `optional` is true" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [on], properties: { on: { type: boolean }, reason: { type: string, enum: [NETWORK, PROVIDER_FAILURE], description: "Required when `on` is false, otherwise not allowed" } } } } } }
       responses: { "201": { description: "Shown. Address and ticket for the face's room. The ticket allows watching only", content: { application/json: { schema: { type: object, required: [url, token], properties: { url: { type: string, format: uri }, token: { type: string } } } } } }, "204": { description: Hidden }, default: { $ref: "#/components/responses/Error" } }
 
   # ---- The AI officer. Internal: nginx does not pass these on from outside
@@ -258,7 +261,7 @@ paths:
     get:
       summary: Which step is open and what helps with it. No personal data
       security: [{ officerCall: [] }]
-      responses: { "200": { description: Situation, content: { application/json: { schema: { type: object, required: [language, platform, ends_at, recorded, transcript, open, step, steps_left, face, face_first], properties: { face_first: { type: boolean, description: The call begins with a face. The officer waits for it before the first word }, recorded: { type: boolean, description: The user agreed to a recording }, transcript: { type: boolean, description: What is said is to be sent to /officer/transcript }, face: { type: [object, "null"], description: The face that should be shown now, required: [number, ends_at], properties: { number: { type: integer }, ends_at: { type: string, format: date-time } } }, language: { $ref: "#/components/schemas/Language" }, platform: { type: string }, ends_at: { type: string, format: date-time }, open: { type: boolean, description: False when the user has nothing left to do }, step: { type: [object, "null"], required: [type, instruction, problem, attempts_left], properties: { type: { $ref: "#/components/schemas/StepType" }, instruction: { type: string }, problem: { type: [string, "null"] }, attempts_left: { type: integer } } }, steps_left: { type: integer } } } } } }, default: { $ref: "#/components/responses/Error" } }
+      responses: { "200": { description: Situation, content: { application/json: { schema: { type: object, required: [language, platform, ends_at, recorded, transcript, open, step, steps_left, face, mode], properties: { mode: { type: string, enum: [chat, voice, video], description: "In a chat the officer writes and hears nothing. In a video call it waits for its face before the first word" }, recorded: { type: boolean, description: The user agreed to a recording }, transcript: { type: boolean, description: What is said is to be sent to /officer/transcript }, face: { type: [object, "null"], description: The face that should be shown now, required: [number, ends_at], properties: { number: { type: integer }, ends_at: { type: string, format: date-time } } }, language: { $ref: "#/components/schemas/Language" }, platform: { type: string }, ends_at: { type: string, format: date-time }, open: { type: boolean, description: False when the user has nothing left to do }, step: { type: [object, "null"], required: [type, instruction, problem, attempts_left], properties: { type: { $ref: "#/components/schemas/StepType" }, instruction: { type: string }, problem: { type: [string, "null"] }, attempts_left: { type: integer } } }, steps_left: { type: integer } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /officer/setup:
     get: { summary: "Who speaks, with which voice and through which services. No key, and nothing about the user", security: [{ officerCall: [] }], responses: { "200": { description: Setup }, default: { $ref: "#/components/responses/Error" } } }
   /officer/usage:
@@ -323,7 +326,7 @@ paths:
         - { name: priority, in: query, schema: { type: string, enum: [HIGH, NORMAL, LOW] } }
         - { name: reviewer, in: query, schema: { type: string }, description: "adm_…, me, or none for cases that nobody has taken" }
         - { name: workflow, in: query, schema: { type: string } }
-        - { name: call_mode, in: query, schema: { type: string, enum: [guided, voice, video, hybrid] } }
+        - { name: call_mode, in: query, schema: { type: string, enum: [guided, chat, voice, video, hybrid] } }
         - { name: escalated, in: query, schema: { type: boolean } }
         - { name: help, in: query, schema: { type: boolean }, description: Only cases with an open request for help }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
@@ -344,7 +347,7 @@ paths:
         - { name: priority, in: query, schema: { type: string, enum: [HIGH, NORMAL, LOW] } }
         - { name: reviewer, in: query, schema: { type: string }, description: "adm_…, me, or none for cases that nobody has taken" }
         - { name: workflow, in: query, schema: { type: string } }
-        - { name: call_mode, in: query, schema: { type: string, enum: [guided, voice, video, hybrid] } }
+        - { name: call_mode, in: query, schema: { type: string, enum: [guided, chat, voice, video, hybrid] } }
         - { name: escalated, in: query, schema: { type: boolean } }
         - { name: help, in: query, schema: { type: boolean }, description: Only cases with an open request for help }
       responses: { "200": { description: "Cases by status, times, calls and recordings" }, default: { $ref: "#/components/responses/Error" } }
@@ -545,7 +548,7 @@ paths:
     post:
       summary: Save them. They hold for calls that start from now on
       security: [{ adminSession: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [modes, hybrid_starts_with_video, fallback_to_voice, weak_network_seconds, call_minutes, video_minutes, recording], properties: { modes: { type: array, items: { type: string, enum: [guided, voice, video, hybrid] }, description: Always with guided }, hybrid_starts_with_video: { type: boolean }, fallback_to_voice: { type: boolean }, weak_network_seconds: { type: integer, minimum: 3, maximum: 60 }, call_minutes: { type: integer, minimum: 1, maximum: 20 }, video_minutes: { type: integer, minimum: 1, maximum: 20 }, recording: { type: object, required: [mode, required, transcript, quality, retention_days], properties: { mode: { type: string, enum: ["off", audio, video] }, required: { type: boolean }, transcript: { type: boolean }, quality: { type: string, enum: [standard, low] }, retention_days: { type: integer, minimum: 1, maximum: 3650 } } } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [modes, hybrid_starts_with_video, fallback_to_voice, weak_network_seconds, call_minutes, video_minutes, recording], properties: { modes: { type: array, items: { type: string, enum: [guided, chat, voice, video, hybrid] }, description: Always with guided }, hybrid_starts_with_video: { type: boolean }, fallback_to_voice: { type: boolean }, weak_network_seconds: { type: integer, minimum: 3, maximum: 60 }, call_minutes: { type: integer, minimum: 1, maximum: 20 }, video_minutes: { type: integer, minimum: 1, maximum: 20 }, recording: { type: object, required: [mode, required, transcript, quality, retention_days], properties: { mode: { type: string, enum: ["off", audio, video] }, required: { type: boolean }, transcript: { type: boolean }, quality: { type: string, enum: [standard, low] }, retention_days: { type: integer, minimum: 1, maximum: 3650 } } } } } } } }
       responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } }
   /admin/settings/providers:
     get: { summary: "Which services this platform uses, in which order, with which model", security: [{ adminSession: [] }], responses: { "200": { description: Settings }, default: { $ref: "#/components/responses/Error" } } }
@@ -686,7 +689,7 @@ components:
         reason_code: { $ref: "#/components/schemas/Code" }
         workflow_id: { type: string, maxLength: 64 }
         language: { $ref: "#/components/schemas/Language" }
-        call_mode: { type: string, enum: [video, voice, hybrid, guided], default: guided, description: "The others offer a call beside the steps on the screen. In a video call the officer has a face; in a hybrid call the user may switch it on and off. Each has to be switched on for the platform, otherwise the answer is 422 WORKFLOW_UNSUPPORTED" }
+        call_mode: { type: string, enum: [video, voice, chat, hybrid, guided], default: guided, description: "The others give the user an AI assistant beside the steps on the screen, and say how it starts by itself: in a typed chat, a voice call, or a video call in which the officer has a face. `hybrid` starts as the platform's settings say, by voice or with the face. The user may change to any other way that is switched on for the platform. The one asked for has to be switched on too, otherwise the answer is 422 WORKFLOW_UNSUPPORTED" }
         priority: { type: string, enum: [LOW, NORMAL, HIGH], default: NORMAL }
         record_calls: { type: boolean, default: true, description: "False keeps recording out of this case, whatever the platform's settings say. True does not switch it on: the settings decide, and then the user" }
         video_declaration: { type: boolean, description: "Whether this case needs the spoken declaration. Left out: as the workflow says, otherwise as the platform's settings say" }
@@ -710,7 +713,7 @@ components:
     RuleAction:
       oneOf:
         - { type: object, required: [type, reason_code], properties: { type: { const: INVESTIGATE }, reason_code: { $ref: "#/components/schemas/Code" } } }
-        - { type: object, required: [type, workflow_id, reason_code, call_mode, due_days, restriction_level, redirect_after_login, send_email, priority], properties: { type: { const: VERIFY }, workflow_id: { type: string }, reason_code: { $ref: "#/components/schemas/Code" }, call_mode: { type: string, enum: [video, voice, hybrid, guided] }, due_days: { type: [integer, "null"], minimum: 1, maximum: 365 }, restriction_level: { $ref: "#/components/schemas/RestrictionLevel" }, redirect_after_login: { type: boolean }, send_email: { type: boolean }, priority: { type: string, enum: [LOW, NORMAL, HIGH] } } }
+        - { type: object, required: [type, workflow_id, reason_code, call_mode, due_days, restriction_level, redirect_after_login, send_email, priority], properties: { type: { const: VERIFY }, workflow_id: { type: string }, reason_code: { $ref: "#/components/schemas/Code" }, call_mode: { type: string, enum: [video, voice, chat, hybrid, guided] }, due_days: { type: [integer, "null"], minimum: 1, maximum: 365 }, restriction_level: { $ref: "#/components/schemas/RestrictionLevel" }, redirect_after_login: { type: boolean }, send_email: { type: boolean }, priority: { type: string, enum: [LOW, NORMAL, HIGH] } } }
     RuleDefinition:
       type: object
       required: [name, mode, priority, signals, condition, cooldown_hours, action]

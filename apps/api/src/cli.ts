@@ -10,7 +10,7 @@ import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallSetting
 
 const USAGE = `
   tenant:create  --slug s --name n --login-url u --support-url u --return-origin o
-  tenant:calls   --slug s [--modes guided,voice,video,hybrid] [--hybrid-starts voice|video] [--fallback yes|no]
+  tenant:calls   --slug s [--modes guided,chat,voice,video,hybrid] [--hybrid-starts voice|video] [--fallback yes|no]
                  [--weak-network-seconds n] [--call-minutes n] [--video-minutes n]     (shows the settings)
   tenant:recording --slug s [--mode off|audio|video] [--required yes|no] [--transcript yes|no]
                  [--quality standard|low] [--retention-days n]                         (shows the settings)

@@ -114,7 +114,7 @@ export async function reviewView(app: App, tx: Tx, tenant: Tenant, id: string, a
     consents: consents.map((x) => ({ kind: x.kind, accepted: x.accepted, version: x.textVersion, language: x.language, at: x.createdAt.toISOString() })),
     support_requests: support.map((s) => ({ id: publicId("sup", s.id), kind: s.kind, at: s.createdAt.toISOString(), handled_at: s.handledAt?.toISOString() ?? null })),
     notes: notes.map((n) => ({ by: n.admin.name, text: cipher.readText(n.bodyEnc, `note:${n.id}`), at: n.createdAt.toISOString() })),
-    calls: calls.map((x) => ({ id: publicId("call", x.id), mode: x.faceNumber ? "video" : "voice", language: x.language, created_at: x.createdAt.toISOString(), seconds: x.startedAt && x.endedAt ? Math.round((x.endedAt.getTime() - x.startedAt.getTime()) / 1000) : null, end_reason: x.endReason })),
+    calls: calls.map((x) => ({ id: publicId("call", x.id), mode: x.mode, language: x.language, created_at: x.createdAt.toISOString(), seconds: x.startedAt && x.endedAt ? Math.round((x.endedAt.getTime() - x.startedAt.getTime()) / 1000) : null, end_reason: x.endReason })),
     timeline: timeline.map((t) => ({ id: publicId("tle", t.id), type: t.type, actor: t.actorType, data: t.data, at: t.createdAt.toISOString() })),
   };
 }

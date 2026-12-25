@@ -4,6 +4,7 @@ import { useApi } from "@kyc/ui/api";
 import { Button, Choice, Notice, Title } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
 import type { StepProps } from "@/types";
+import { AssistantTerms } from "./Assistant";
 import { useStep } from "./useStep";
 
 export function WelcomeStep({ view, step, next }: StepProps): ReactNode {
@@ -40,9 +41,11 @@ export function WelcomeStep({ view, step, next }: StepProps): ReactNode {
     );
   }
 
+  // What the platform asked for starts by itself after this screen. So what it does with the user's words is read here, and agreed to or not.
+  const offer = view.call;
   // The record keeps the language in which the text was read.
-  const save = (): void => send(async () => {
-    await api.post(`/me/steps/${step.id}/consents`, { privacy, biometric: face, language: language === "fa" ? "fa-IR" : language });
+  const save = (assistant: boolean): void => send(async () => {
+    await api.post(`/me/steps/${step.id}/consents`, { privacy, biometric: face, assistant, language: language === "fa" ? "fa-IR" : language });
   });
   return (
     <>
@@ -56,9 +59,16 @@ export function WelcomeStep({ view, step, next }: StepProps): ReactNode {
       </ul>
       <Choice type="checkbox" name="privacy" checked={privacy} onChange={setPrivacy} title={t("privacy.accept")} detail={t("privacy.accept.detail")} />
       <Choice type="checkbox" name="face" checked={face} onChange={setFace} title={t("privacy.face")} detail={t("privacy.face.detail")} />
+      {offer ? (
+        <section className="grid gap-2 rounded-xl border border-line p-4">
+          <h2 className="font-semibold">{t("assistant.title")}</h2>
+          <AssistantTerms offer={offer} />
+        </section>
+      ) : null}
       {error ? <Notice tone="bad">{error}</Notice> : null}
       <div className="mt-auto grid gap-2 pt-2">
-        <Button busy={busy} disabled={!privacy} onClick={save}>{t("privacy.save")}</Button>
+        <Button busy={busy} disabled={!privacy} onClick={() => save(offer !== null)}>{t(offer ? `privacy.start.${offer.start}` : "privacy.save")}</Button>
+        {offer ? <Button kind="plain" disabled={!privacy || busy} onClick={() => save(false)}>{t("privacy.without")}</Button> : null}
         <Button kind="plain" onClick={() => setReading(false)}>{t("back")}</Button>
       </div>
     </>

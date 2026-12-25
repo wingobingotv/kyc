@@ -45,7 +45,7 @@ export function RequestFields({ value, workflows, onChange }: { value: RequestFi
       <div className="grid gap-4 sm:grid-cols-2 *:min-w-0">
         <ReasonField value={value.reason_code} onChange={(reason_code) => onChange({ ...value, reason_code })} />
         {list(t("case.workflow"), "workflow_id", workflows, "workflow")}
-        {list(t("request.mode"), "call_mode", ["guided", "voice", "video", "hybrid"], "mode", t("request.mode.hint"))}
+        {list(t("request.mode"), "call_mode", ["guided", "chat", "voice", "video", "hybrid"], "mode", t("request.mode.hint"))}
         {list(t("request.priority"), "priority", ["LOW", "NORMAL", "HIGH"], "priority")}
         {list(t("request.restriction"), "restriction_level", RESTRICTIONS, "restriction", t("request.restriction.hint"))}
       </div>

@@ -55,7 +55,11 @@ function mp4(durationMs: number, tracks: ("soun" | "vide")[], bytes = 1000): Buf
   return Buffer.concat([box("ftyp", Buffer.from("isom\0\0\0\0")), box("mdat", randomBytes(bytes)), box("moov", box("mvhd", header), ...tracks.map(track))]);
 }
 
-const offer = async (person: Person): Promise<{ terms: string } | null> => (await person.get("/v1/me/verification")).body.call_recording;
+/** What is recorded of the session that the platform asked for. */
+const offer = async (person: Person): Promise<{ terms: string } | null> => {
+  const { call } = (await person.get("/v1/me/verification")).body as { call: { start: string; modes: { mode: string; recording: { terms: string } | null }[] } | null };
+  return call?.modes.find((m) => m.mode === call.start)?.recording ?? null;
+};
 async function begin(user: string, mode: "voice" | "video" | "hybrid" = "voice"): Promise<Person> {
   await platform.requireVerification(user, undefined, mode);
   const person = await w.open((await platform.afterLogin(user))!);
@@ -100,7 +104,14 @@ describe("before anything is recorded", () => {
   it("offers what the platform chose, and nothing without a recorder", async () => {
     const voice = await begin("offer", "voice");
     expect(await offer(voice)).toEqual({ terms: "audio+text;90d", video: false, required: false, transcript: true, days: 90 });
-    expect(await offer(await begin("offer-video", "hybrid"))).toEqual({ terms: "video+text;90d", video: true, required: false, transcript: true, days: 90 });
+    expect(await offer(await begin("offer-video", "video"))).toEqual({ terms: "video+text;90d", video: true, required: false, transcript: true, days: 90 });
+    // The picture is recorded only in a session that has one, and of a chat there is nothing to record.
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "chat", "voice", "video", "hybrid"] });
+    expect((await voice.get("/v1/me/verification")).body.call.modes).toMatchObject([{ mode: "chat", recording: null }, { mode: "voice", recording: { terms: "audio+text;90d" } }, { mode: "video", recording: { terms: "video+text;90d" } }]);
+    await setRecordingSettings(w.app, "alpha", { required: true });
+    expect((await voice.get("/v1/me/verification")).body.call.modes.map((m: { mode: string }) => m.mode)).toEqual(["voice", "video"]);
+    await setRecordingSettings(w.app, "alpha", { required: false });
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "voice", "video", "hybrid"] });
     w.app.config.recordingsDir = null;
     expect(await offer(voice)).toBeNull();
     w.app.config.recordingsDir = dir;
@@ -157,7 +168,7 @@ describe("before anything is recorded", () => {
     expect((await person.post("/v1/me/call", { consent: true, language: "en", recording: (await offer(person))!.terms })).status).toBe(503);
     expect(w.rooms.briefs.size).toBe(0);
     w.app.config.recordingsDir = null;
-    expect((await person.get("/v1/me/verification")).body.call_available).toBe(false);
+    expect((await person.get("/v1/me/verification")).body.call).toBeNull();
     await person.complete({ until: "DOCUMENT_BACK" });
     expect((await person.step()).type).toBe("DOCUMENT_BACK");
   });
@@ -212,12 +223,12 @@ describe("a recording", () => {
     expect(await row("officer-crash")).toMatchObject({ status: "COMPLETED", call: { endReason: "TIME_LIMIT" } });
   });
   it("has the face in a file of its own, for each time it was shown", async () => {
-    const { person } = await record("face", "hybrid");
+    const { person } = await record("face", "video");
     for (let i = 0; i < 2; i++) {
       await person.post("/v1/me/call/video", { on: true });
       await followRecordings(w.app);
       w.advance(20_000);
-      await person.post("/v1/me/call/video", { on: false, reason: "USER" });
+      await person.post("/v1/me/call/video", { on: false, reason: "NETWORK" });
       finishFile(i + 1, 20_000);
     }
     expect([1, 2].map((n) => [recorder(n).order.source, recorder(n).room.slice(-7)])).toEqual([["face", "_face_1"], ["face", "_face_2"]]);

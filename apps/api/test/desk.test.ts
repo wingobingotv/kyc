@@ -95,7 +95,7 @@ it("counts exactly the cases that the list shows", async () => {
   const seen = await list(`from=${from}`);
   expect(seen).toHaveLength(2);
   const numbers = (await senior!.get(`/v1/admin/overview?from=${from}`)).body;
-  expect(numbers).toMatchObject({ total: 2, submitted: 1, by_status: { REQUIRED: 1, UNDER_REVIEW: 1, APPROVED: 0 }, median_seconds_to_decide: null, calls: { voice: 0, video: 0, seconds: 0 }, recordings: { complete: 0, failed: 0 } });
+  expect(numbers).toMatchObject({ total: 2, submitted: 1, by_status: { REQUIRED: 1, UNDER_REVIEW: 1, APPROVED: 0 }, median_seconds_to_decide: null, calls: { chat: 0, voice: 0, video: 0, seconds: 0 }, recordings: { complete: 0, failed: 0 } });
   expect(numbers.median_seconds_to_submit).toBeGreaterThanOrEqual(0);
   expect((await senior!.get(`/v1/admin/overview?from=${from}&country=IR`)).body.total).toBe(1);
   expect((await senior!.get(`/v1/admin/overview?from=${from}&country=DE`)).body.total).toBe(0);

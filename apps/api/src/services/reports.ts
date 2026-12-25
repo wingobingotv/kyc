@@ -3,7 +3,7 @@ import { uuid } from "../core/crypto.js";
 import { buildReport, checkSentences, SENTENCES_SCHEMA, writerPrompt, type CaseFacts, type Ref, type Report, type Sentence, type SpokenLine } from "../domain/report.js";
 import type { Report as ReportRow, ReportSettings, Tenant } from "../gen/client.js";
 import { EVENT_FOR_STATUS } from "../domain/workflow.js";
-import { loadCase, lockCase, publish } from "./cases.js";
+import { loadCase, lockCase, publish, type SessionMode } from "./cases.js";
 import { audit, ENGINE, type Actor } from "./records.js";
 
 /** WAITING: the findings are there, the text is still being written. OFF: this platform wants none, or the server has no writer that it allows. */
@@ -74,7 +74,7 @@ async function factsOf(tx: Tx, caseId: string): Promise<CaseFacts> {
     events: events.filter((e) => e.type.startsWith("verification.") || e.type.startsWith("call.")).map((e) => ({ ref: ref("event", "tle", e.id), type: e.type, at: e.createdAt.toISOString() })),
     results: latest.map((r) => ({ ref: ref("result", "res", r.id), evidence: r.evidenceIds.map((id) => ref("evidence", "evd", id)), step: r.stepType, subject: r.subject, verdict: r.verdict, score: r.score, engine: r.engine, version: r.modelVersion ?? r.engineVersion, codes: r.codes })),
     declaration: said && { ref: ref("declaration", "dcl", said.id), evidence: said.evidenceId ? ref("evidence", "evd", said.evidenceId) : null, seconds: said.seconds, checked: said.checkedAt !== null, code: said.codeHeard, name: said.nameHeard, sentence: said.textHeard },
-    calls: calls.map((x) => ({ ref: ref("call", "call", x.id), mode: x.faceNumber ? "video" : "voice", started: x.startedAt !== null, seconds: spanOf(x.startedAt, x.endedAt), end: x.endReason })),
+    calls: calls.map((x) => ({ ref: ref("call", "call", x.id), mode: x.mode as SessionMode, started: x.startedAt !== null, seconds: spanOf(x.startedAt, x.endedAt), end: x.endReason })),
     recordings: recordings.map((r) => ({ ref: ref("recording", "rec", r.id), status: r.status, mode: r.mode, seconds: Math.round(Math.max(0, ...r.parts.map((p) => p.durationMs ?? 0)) / 1000), tracks: r.parts.length, lines: r._count.lines, gone: r.deletedAt !== null })),
     help: help.map((h) => ({ ref: ref("help", "sup", h.id), kind: h.kind, answered: h.handledAt !== null })),
   };

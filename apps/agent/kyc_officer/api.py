@@ -8,6 +8,8 @@ from typing import Any, Literal, Self
 import httpx2 as httpx
 
 EndReason = Literal["USER", "USER_LEFT", "OFFICER", "CASE_FINISHED", "TIME_LIMIT", "PROVIDER_FAILURE"]
+# Each is a session of its own. In a chat nothing is spoken or heard.
+Mode = Literal["chat", "voice", "video"]
 FaceEnd = Literal["TIME_LIMIT", "PROVIDER_FAILURE"]
 
 
@@ -58,8 +60,8 @@ class Situation:
     # What the user agreed to before the call.
     recorded: bool
     transcript: bool
-    # The call begins with a face, so the first word waits for it.
-    face_first: bool
+    # A video call begins with a face, so the first word waits for it.
+    mode: Mode
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,7 @@ class OfficerApi:
             declaration=Sentence(declaration["id"], declaration["text"]) if declaration else None,
             recorded=found["recorded"],
             transcript=found["transcript"],
-            face_first=found["face_first"],
+            mode=found["mode"],
         )
 
     async def setup(self) -> Setup:

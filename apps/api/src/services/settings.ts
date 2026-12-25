@@ -70,7 +70,7 @@ export async function saveSpeech(app: App, tx: Tx, tenant: Tenant, input: Speech
 
 // ---- Calls and recordings
 
-const CALL_MODES = ["guided", "voice", "video", "hybrid"];
+const CALL_MODES = ["guided", "chat", "voice", "video", "hybrid"];
 export type CallSettingsInput = Partial<Omit<CallSettings, "tenantId">>;
 const refuse = (field: string, message: string): ApiError => new ApiError(400, "VALIDATION_FAILED", message, [{ field, rule: "any.invalid" }]);
 

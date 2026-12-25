@@ -136,7 +136,7 @@ model Tenant {
 /// What a platform allows in calls with the AI officer.
 model CallSettings {
   tenantId              String   @id @map("tenant_id") @db.Uuid
-  /// "guided" is always there. The others are voice, video and hybrid.
+  /// "guided" is always there. The others are chat, voice, video and hybrid.
   modes                 String[] @default(["guided"])
   hybridStartsWithVideo Boolean  @default(false) @map("hybrid_starts_with_video")
   /// Whether a call goes on by voice when the face fails. If not, it ends, and the steps go on.
@@ -686,6 +686,8 @@ model Call {
   sessionId   String     @map("session_id") @db.Uuid
   status      CallStatus @default(STARTING)
   language    String
+  /// chat, voice or video. Each is a session of its own; a change of mode is a new call.
+  mode        String     @default("voice")
   /// The officer's credential. It is good for this one call.
   tokenHash   Bytes      @unique @map("token_hash")
   endReason   String?    @map("end_reason")

@@ -43,8 +43,8 @@ export class FakeRooms implements CallRooms {
     if (this.down) throw new Error("down");
     this.briefs.set(room, brief);
   }
-  async userToken(room: string): Promise<string> {
-    return `join-${room}`;
+  async userToken(room: string, typed: boolean): Promise<string> {
+    return `${typed ? "write" : "join"}-${room}`;
   }
   readonly faces = new Set<string>();
   async close(room: string): Promise<void> {
@@ -208,13 +208,13 @@ export class Person {
     return sent;
   }
   /** Does the current step if it is one of these, and says which step comes next. */
-  async complete(options: { biometric?: boolean; type?: string; until?: string; details?: object } = {}): Promise<void> {
+  async complete(options: { biometric?: boolean; assistant?: boolean; type?: string; until?: string; details?: object } = {}): Promise<void> {
     for (let i = 0; i < 20; i++) {
       const step = await this.step();
       if (!step || step.type === options.until) return;
       const at = `/v1/me/steps/${step.id}`;
       const res = await ({
-        WELCOME: async () => this.post(`${at}/consents`, { privacy: true, biometric: options.biometric ?? true, language: "fa-IR" }),
+        WELCOME: async () => this.post(`${at}/consents`, { privacy: true, biometric: options.biometric ?? true, ...(options.assistant ? { assistant: true } : {}), language: "fa-IR" }),
         DEVICE_CHECK: async () => this.post(`${at}/device-check`, { camera: true }),
         DOCUMENT_SELECTION: async () => this.post(`${at}/document`, { country: "IR", type: options.type ?? "NATIONAL_ID" }),
         DOCUMENT_FRONT: async () => this.upload(`${at}/image`, await photo()),

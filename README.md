@@ -230,15 +230,15 @@ You need a key for Azure Speech (resource type *Speech service*; the region is t
 
 7. **Allow calls for one platform.**
    ```bash
-   docker compose exec api node dist/cli.js tenant:calls --slug simulator --modes guided,voice
+   docker compose exec api node dist/cli.js tenant:calls --slug simulator --modes guided,chat,voice
    ```
    Expected: `Call settings saved.` and the settings.
 
-8. **Try it.** On the test platform enter a *new* user id, choose the call `voice`, press **Require verification**, then **Log in**. After the privacy step the page shows **Talk to the AI assistant**. Start the call and check: it says that it is an AI; you can interrupt it; when you finish a step it speaks about the next one; after **End call** the same step is still there, and a second call continues with it.
+8. **Try it.** On the test platform enter a *new* user id, choose the assistant `voice`, press **Require verification**, then **Log in**. On the privacy screen press **I agree, start the voice call**: the browser asks for the microphone and the call starts by itself. Check: it says that it is an AI; you can interrupt it; when you finish a step it speaks about the next one; after **End call** the same step is still there, and a second call continues with it.
 
 | What happens | Where to look |
 |---|---|
-| No button | Was the case made with `voice`? Did step 7 say `Call settings saved.`? Is the privacy step finished? |
+| No assistant | Was the case made with `chat` or `voice`? Did step 7 say `Call settings saved.`? Is the privacy step finished? |
 | "A call is not possible right now" at once | `docker compose logs api` and `docker compose ps rtc` |
 | The same after 15 seconds | `docker compose logs officer` |
 | Connected, but no sound | The firewall (step 2) or `LIVEKIT_NODE_IP` |
@@ -280,35 +280,35 @@ The officer gets a face. Voice calls must work first. The face comes from LiveAv
 
 4. **Allow it for one platform.**
    ```bash
-   docker compose exec api node dist/cli.js tenant:calls --slug simulator --modes guided,voice,video,hybrid
+   docker compose exec api node dist/cli.js tenant:calls --slug simulator --modes guided,chat,voice,video,hybrid
    ```
    Expected: `Call settings saved.`, the settings, and no line that begins with `No video yet`.
 
-5. **Try it.** On the test platform enter a *new* user id, choose the call `hybrid`, press **Require verification**, then **Log in**. Start the call after the privacy step.
-   1. The assistant speaks at once. Press **Show the assistant**. After a few seconds, at a pause, the face appears and goes on speaking.
+5. **Try it.** On the test platform enter a *new* user id, choose the assistant `video`, press **Require verification**, then **Log in**. On the privacy screen press **I agree, start the video call**. The browser asks for the microphone and for the camera.
+   1. The video call starts by itself. The assistant's first word comes with its face, and your own camera is the small picture in the corner. Only you see it.
    2. Interrupt it, and listen whether lips and words fit together in Persian.
-   3. Press **Voice only**. The voice goes on, and the open step is the same.
-   4. Show it again and open a photo step. The assistant becomes a small picture, and your camera has the space.
+   3. Press **Voice call** at the top. A voice call takes its place, with the time, the microphone and the end, and the open step is the same. Press **Chat** and write a question.
+   4. Press **Video call** again and open a photo step. The assistant becomes a small picture, and the step has the camera.
    5. End the call. In LiveAvatar's dashboard no session of this account may still be running.
 
 | What happens | Where to look |
 |---|---|
 | "The assistant's picture is not available right now" | `docker compose logs officer | grep "no face"` gives LiveAvatar's reason. The account also needs credits |
 | The same every time, after 15 seconds | LiveAvatar must reach `wss://rtc.kyc.wingobingo.tv` and the two sound ports from outside |
-| No button **Show the assistant** | Was the case made with `video` or `hybrid`? Did step 4 say `No video yet`? |
+| No **Video call** at the top | Does the platform allow `video` or `hybrid`? Did step 4 say `No video yet`? |
 
 **Settings of a platform,** all with `tenant:calls --slug …`. Without an option it only shows them.
 
 | Option | Meaning | At first |
 |---|---|---|
-| `--modes` | `guided` always; `voice`; `video`: with a face from the start; `hybrid`: the user switches | `guided` |
+| `--modes` | `guided` always; `chat`, `voice`, `video`: what a case may start with by itself, and what the user may change to; `hybrid`: voice and video, starting as the next option says | `guided` |
 | `--hybrid-starts voice\|video` | How a hybrid call begins | `voice` |
 | `--fallback yes\|no` | `no` ends the call when the face fails. The steps on the screen always go on | `yes` |
 | `--weak-network-seconds` | How long the connection may be weak before the face goes (3 to 60) | 8 |
 | `--call-minutes` | Longest call (1 to 20) | 20 |
 | `--video-minutes` | Of that, longest time with a face (1 to 20). This limits the cost | 10 |
 
-**Off again:** `--modes guided,voice` for one platform, at once. For everything: empty `OFFICER_FACE` in `.env`, then `docker compose up -d`.
+**Off again:** `--modes guided,chat,voice` for one platform, at once. For everything: empty `OFFICER_FACE` in `.env`, then `docker compose up -d`.
 
 ## Recording calls
 
@@ -339,13 +339,13 @@ Optional. Voice calls must work first. A call is recorded only when the platform
    ```
    Expected: `Recording settings saved.`, the settings, and no line that begins with `Nothing is recorded yet`.
 
-4. **Record a call.** On the test platform enter a *new* user id and choose the call `hybrid` (or `voice`, without LiveAvatar).
-   1. Start the call. The page asks first. Press **I agree, record and start the call**. After some seconds a red sign says **Recording**.
-   2. Talk for a minute, show the assistant for a while, and finish one step.
+4. **Record a call.** On the test platform enter a *new* user id and choose the assistant `video` (or `voice`, without LiveAvatar).
+   1. On the privacy screen press the button that starts the call. The page asks about the recording first. Press **I agree, record and start the call**. After some seconds a red sign says **Recording**.
+   2. Talk for a minute and finish one step.
    3. Kill the browser instead of ending the call. This is the test that matters.
    4. After a few minutes open the case on the reviewers' site, section **Recorded calls**. The status is **Complete and verified**. Press **Open**, then **Play**.
    5. Check: both voices are there; the picture appears at the right time and its lips fit; the marked sentence is the one you hear; a click on a sentence goes there.
-   6. Make a second call with **Start without a recording**. No new entry may appear.
+   6. Log in again, press **Video call** (or **Voice call**) and then **Start without a recording**. No new entry may appear.
    7. Look whether an unencrypted file was left. Expected: `total 0`.
       ```bash
       docker compose exec worker ls -l /recordings

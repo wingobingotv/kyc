@@ -20,6 +20,12 @@ class Lines:
     time_up: str
     goodbye: str
     declaration: str
+    # Instead of the opening, when the user only changed between chat, voice and video.
+    again: str
+    # What differs where nothing is spoken.
+    chat_opening: str
+    chat_time_up: str
+    chat_goodbye: str
 
 
 LINES: dict[str, Lines] = {
@@ -33,6 +39,10 @@ LINES: dict[str, Lines] = {
         time_up="وقت این تماس تموم شد. می‌تونید همین مرحله رو روی صفحه ادامه بدید، یا اگه لازم بود دوباره تماس بگیرید. روزتون بخیر.",
         goodbye="باشه، تماس رو قطع می‌کنم. می‌تونید هر وقت خواستید از همین مرحله ادامه بدید. روزتون بخیر.",
         declaration="جمله‌ای که باید بخونید اینه: {text} هر وقت آماده بودید، شروع ضبط رو بزنید و از روی صفحه بخونید.",
+        again="دوباره در خدمتتونم؛ دستیار هوش مصنوعی {platform}.",
+        chat_opening="سلام، وقتتون بخیر. {me}. اینجام که توی مراحل احراز هویت روی صفحه کمکتون کنم. لطفاً شماره‌های مدارکتون رو برای من نفرستید؛ فقط توی فرم روی صفحه واردشون کنید.",
+        chat_time_up="وقت این گفت‌وگو تموم شد. می‌تونید همین مرحله رو روی صفحه ادامه بدید، یا اگه لازم بود دوباره گفت‌وگو رو باز کنید. روزتون بخیر.",
+        chat_goodbye="باشه، گفت‌وگو رو می‌بندم. می‌تونید هر وقت خواستید از همین مرحله ادامه بدید. روزتون بخیر.",
     ),
     "ar": Lines(
         opening="مرحباً بك. {me}، {recording}. أنا هنا لمساعدتك في خطوات التحقق من الهوية على الشاشة. من فضلك لا تقرأ لي أرقام وثائقك، بل اكتبها على الشاشة فقط.",
@@ -44,6 +54,10 @@ LINES: dict[str, Lines] = {
         time_up="انتهى وقت هذه المكالمة. يمكنك متابعة الخطوة نفسها على الشاشة، أو الاتصال مرة أخرى عند الحاجة. مع السلامة.",
         goodbye="حسناً، سأنهي المكالمة. يمكنك المتابعة من الخطوة نفسها متى شئت. مع السلامة.",
         declaration="هذه هي الجملة التي ستقرؤها: {text} عندما تكون مستعداً، ابدأ التسجيل واقرأها من الشاشة.",
+        again="أنا معك من جديد، المساعد الذكي لدى {platform}.",
+        chat_opening="مرحباً بك. {me}. أنا هنا لمساعدتك في خطوات التحقق من الهوية على الشاشة. من فضلك لا ترسل لي أرقام وثائقك، بل اكتبها في النموذج على الشاشة فقط.",
+        chat_time_up="انتهى وقت هذه المحادثة. يمكنك متابعة الخطوة نفسها على الشاشة، أو فتح المحادثة مرة أخرى عند الحاجة. مع السلامة.",
+        chat_goodbye="حسناً، سأغلق المحادثة. يمكنك المتابعة من الخطوة نفسها متى شئت. مع السلامة.",
     ),
     "en": Lines(
         opening="Hello. {me}, and this call is {recording}. I'm here to help you with the identity steps on your screen. Please don't read me any numbers from your documents. Type them on the screen instead.",
@@ -55,6 +69,10 @@ LINES: dict[str, Lines] = {
         time_up="The time for this call is up. You can carry on with the same step on the screen, or call again if you need to. Goodbye.",
         goodbye="All right, I'll end the call. You can carry on from the same step whenever you like. Goodbye.",
         declaration="This is the sentence to read out: {text} When you are ready, start the recording and read it from the screen.",
+        again="I'm with you again, the AI assistant of {platform}.",
+        chat_opening="Hello. {me}. I'm here to help you with the identity steps on your screen. Please don't send me any numbers from your documents. Type them only into the form on the screen.",
+        chat_time_up="The time for this chat is up. You can carry on with the same step on the screen, or open the chat again if you need to. Goodbye.",
+        chat_goodbye="All right, I'll close the chat. You can carry on from the same step whenever you like. Goodbye.",
     ),
     "fr": Lines(
         opening="Bonjour. {me}, et cet appel {recording}. Je suis là pour vous aider dans les étapes de vérification d'identité à l'écran. Merci de ne pas me lire les numéros de vos documents : saisissez-les uniquement à l'écran.",
@@ -66,6 +84,10 @@ LINES: dict[str, Lines] = {
         time_up="Le temps prévu pour cet appel est écoulé. Vous pouvez poursuivre la même étape à l'écran, ou rappeler si besoin. Au revoir.",
         goodbye="Très bien, je mets fin à l'appel. Vous pourrez reprendre à la même étape quand vous le souhaitez. Au revoir.",
         declaration="Voici la phrase à lire : {text} Quand vous êtes prêt, lancez l'enregistrement et lisez-la à l'écran.",
+        again="Me revoici, l'assistant IA de {platform}.",
+        chat_opening="Bonjour. {me}. Je suis là pour vous aider dans les étapes de vérification d'identité à l'écran. Merci de ne pas m'envoyer les numéros de vos documents : saisissez-les uniquement dans le formulaire à l'écran.",
+        chat_time_up="Le temps prévu pour cette conversation est écoulé. Vous pouvez poursuivre la même étape à l'écran, ou rouvrir la conversation si besoin. Au revoir.",
+        chat_goodbye="Très bien, je ferme la conversation. Vous pourrez reprendre à la même étape quand vous le souhaitez. Au revoir.",
     ),
 }
 

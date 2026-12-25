@@ -3,13 +3,15 @@
 import asyncio
 import contextlib
 import logging
+import time
+from collections import deque
 from collections.abc import AsyncIterable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx2 as httpx
 from livekit import rtc
-from livekit.agents import Agent, AgentSession, ModelSettings, StopResponse, ToolError, function_tool, llm
+from livekit.agents import Agent, AgentSession, ModelSettings, StopResponse, ToolError, function_tool, llm, room_io
 
 from .api import CallOver, EndReason, OfficerApi, Persona, Situation, Step
 from .face import Enter, Face, Stage
@@ -28,6 +30,11 @@ GOODBYE_TIME = timedelta(seconds=20)
 # About half a minute without the API. By then the officer no longer knows what is on the screen.
 MAX_MISSES = 20
 
+# Of a typed message. The page allows less.
+MESSAGE_LENGTH = 1000
+# Each message is a request to the language model. Nobody types more than this in a minute.
+MESSAGES_A_MINUTE = 12
+
 Topic = Literal["why", "documents", "privacy", "face_check", "duration", "result", "decline", "safety"]
 Kind = Literal["HELP", "HUMAN_ALTERNATIVE", "PRIVATE_CONCERN"]
 
@@ -37,10 +44,33 @@ def describe(step: Step) -> str:
     return f"Step now open on the screen: {step.type}. {step.instruction}{problem}"
 
 
+def typed(clock: Callable[[], float] = time.monotonic) -> Callable[[AgentSession[None], room_io.TextInputEvent], None]:
+    """What the user writes in a chat. It waits its turn: nothing the officer is writing is cut off, and no message is lost."""
+    times: deque[float] = deque(maxlen=MESSAGES_A_MINUTE)
+
+    def take(session: AgentSession[None], event: room_io.TextInputEvent) -> None:
+        text, now = event.text.strip()[:MESSAGE_LENGTH], clock()
+        if not text or (len(times) == MESSAGES_A_MINUTE and now - times[0] < 60):
+            return
+        times.append(now)
+        session.generate_reply(user_input=text)
+
+    return take
+
+
+def listening(chat: bool) -> room_io.RoomOptions:
+    """In a chat the officer reads and writes, and no sound goes either way. In a call nobody in the room may type to it."""
+    if chat:
+        return room_io.RoomOptions(text_input=room_io.TextInputOptions(text_input_cb=typed()), audio_input=False, audio_output=False, video_input=False, close_on_disconnect=False)
+    return room_io.RoomOptions(text_input=False, video_input=False, close_on_disconnect=False)
+
+
 class Officer(Agent):
-    def __init__(self, api: OfficerApi, now: Situation, face: Callable[[], Face] | None = None, enter: Enter | None = None, who: Persona | None = None) -> None:
+    def __init__(self, api: OfficerApi, now: Situation, face: Callable[[], Face] | None = None, enter: Enter | None = None, who: Persona | None = None, resumed: bool = False) -> None:
         self.language = short(now.language)
-        super().__init__(instructions=instructions(self.language, now.platform, who.name, who.manner) if who else instructions(self.language, now.platform))
+        # Nothing is spoken or heard in a chat. Everything else is the same officer.
+        self.chat = now.mode == "chat"
+        super().__init__(instructions=instructions(self.language, now.platform, who.name if who else None, who.manner if who else "", self.chat))
         self._name = who.name if who else None
         self._api = api
         self._seen = now.step
@@ -48,7 +78,9 @@ class Officer(Agent):
         self._voice = for_voice(self.language)
         self._platform = now.platform
         self._recorded = now.recorded
-        self._face_first = now.face_first
+        self._face_first = now.mode == "video"
+        # The user only changed between chat, voice and video, or came back. A recorded call still begins with the words that say so.
+        self._returning = resumed and not now.recorded
         self._stop = asyncio.Event()
         self._face = face
         self._enter = enter
@@ -57,7 +89,9 @@ class Officer(Agent):
 
     def line(self, name: Literal["opening", "finished", "time_up", "goodbye"]) -> str:
         lines = LINES[self.language]
-        text: str = getattr(lines, name)
+        if name == "opening" and self._returning:
+            return lines.again.format(platform=self._platform)
+        text: str = getattr(lines, f"chat_{name}" if self.chat and name != "finished" else name)
         me = (lines.named if self._name else lines.me).format(name=self._name, platform=self._platform)
         return text.format(me=me, platform=self._platform, recording=lines.recorded if self._recorded else lines.not_recorded)
 

@@ -2,10 +2,11 @@
 import { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CallBar } from "../src/components/CallBar";
+import { Assistant } from "../src/components/Assistant";
 import { useCall, type Call } from "../src/components/useCall";
 import { Providers } from "../src/components/Providers";
-import type { RecordingOffer, VideoOffer } from "../src/types";
+import { WelcomeStep } from "../src/components/WelcomeStep";
+import type { CallOffer, CurrentStep, RecordingOffer, SessionMode, Verification } from "../src/types";
 
 type Listener = (...args: unknown[]) => void;
 /** Stands for LiveKit's room. The test decides when the officer comes and goes. */
@@ -13,7 +14,7 @@ class FakeRoom {
   static last: FakeRoom | null = null;
   static all: FakeRoom[] = [];
   readonly remoteParticipants = new Map<string, unknown>();
-  readonly localParticipant = { identity: "user", publishTrack: vi.fn(async () => undefined) };
+  readonly localParticipant = { identity: "user", publishTrack: vi.fn(async () => undefined), sendText: vi.fn(async () => ({})) };
   readonly disconnect = vi.fn(async () => undefined);
   readonly connect = vi.fn(async () => undefined);
   readonly startAudio = vi.fn(async () => undefined);
@@ -34,25 +35,44 @@ vi.mock("livekit-client", () => ({
   Room: FakeRoom, createLocalAudioTrack: () => openMicrophone(), Track: { Kind: { Audio: "audio" } },
   RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed", ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected", ParticipantAttributesChanged: "participantAttributesChanged", AudioPlaybackStatusChanged: "audioPlaybackChanged", Disconnected: "disconnected", ActiveSpeakersChanged: "activeSpeakersChanged", ConnectionQualityChanged: "connectionQualityChanged", Reconnecting: "reconnecting", Reconnected: "reconnected", RecordingStatusChanged: "recordingStatusChanged" },
 }));
+/** The user's own camera: whether the page has it open, and how it would open it. */
+const mirror: { on: boolean; open: (() => Promise<MediaStream>) | null } = { on: false, open: null };
+vi.mock("../src/components/camera", async (original) => ({
+  ...(await original<object>()),
+  useCamera: (_: string, on: boolean, open: () => Promise<MediaStream>) => {
+    Object.assign(mirror, { on, open });
+    return { video: { current: null }, state: on ? "ready" : "starting" };
+  },
+}));
 
 let call: Call;
 let root: Root;
 let page: HTMLElement;
-let camera = false;
-let offer: VideoOffer | null = null;
-let recording: RecordingOffer | null = null;
+let filming = false;
+const OFFER: CallOffer = { start: "voice", modes: [{ mode: "chat", recording: null }, { mode: "voice", recording: null }, { mode: "video", recording: null }], ready: true, agreed: false, weak_network_seconds: 8 };
+let offer: CallOffer | null = OFFER;
 const asked: string[] = [];
 let answer: () => Response;
 function Page(): ReactNode {
   const now = useCall();
   useLayoutEffect(() => { call = now; });
-  return <CallBar call={now} offered video={offer} recording={recording} camera={camera} />;
+  return <Assistant call={now} offer={offer} caseId="case_1" filming={filming} />;
 }
 const draw = (): Promise<void> => act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><Page /></Providers>));
-const settle = (ms = 0): Promise<void> => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-const begin = async (agreed: string | null = null): Promise<void> => {
-  act(() => call.start("fa-IR", offer, agreed));
+const settle = async (ms = 0): Promise<void> => {
   await vi.dynamicImportSettled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+};
+const begin = async (mode: SessionMode = "voice", agreed: string | null = null): Promise<void> => {
+  act(() => call.start(mode, { language: "fa-IR", agreed, weakSeconds: 8 }));
+  await settle();
+};
+const started = (mode: SessionMode, language = "fa-IR", recording: string | null = null): string => `/me/call ${JSON.stringify({ consent: true, language, recording, mode })}`;
+const buttons = (): string[] => [...page.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+const press = async (name: string): Promise<void> => {
+  const found = [...page.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name);
+  if (!found) throw new Error(`No button "${name}" among: ${buttons().join(" | ")}`);
+  await act(async () => found.click());
   await settle();
 };
 
@@ -60,16 +80,18 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   vi.clearAllMocks();
+  sessionStorage.clear();
   microphone.isMuted = false;
   FakeRoom.last = null;
   FakeRoom.all = [];
-  offer = recording = null;
-  camera = false;
+  offer = OFFER;
+  filming = false;
+  Object.assign(mirror, { on: false, open: null });
   asked.length = 0;
   answer = () => Response.json({ url: "wss://rtc.test", token: "t" }, { status: 201 });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
     asked.push(`${url.slice("https://api.test/v1".length)} ${String(init.body)}`);
-    return url.endsWith("/end") || String(init.body).includes('"on":false') ? new Response(null, { status: 204 }) : answer();
+    return url.endsWith("/end") || url.endsWith("/consents") || String(init.body).includes('"on":false') ? new Response(null, { status: 204 }) : answer();
   }));
   page = document.createElement("div");
   root = createRoot(page);
@@ -81,25 +103,41 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+// ---- A voice call
+
 it("connects, follows the officer and hangs up", async () => {
   await begin();
-  expect(asked).toEqual(['/me/call {"consent":true,"language":"fa-IR","recording":null}']);
-  expect(call.phase).toBe("connecting");
+  expect(asked).toEqual([started("voice")]);
+  expect(call).toMatchObject({ phase: "connecting", mode: "voice", since: null });
   const room = FakeRoom.last!;
   expect(room.connect).toHaveBeenCalledWith("wss://rtc.test", "t");
   act(() => room.join());
-  expect(call.phase).toBe("live");
+  expect(call).toMatchObject({ phase: "live", since: Date.now() });
   act(() => room.emit("participantAttributesChanged", { "lk.agent.state": "speaking" }));
   room.text!((async function* () { yield "سلام، "; yield "وقتتون بخیر."; })(), { identity: "officer" });
   await settle();
-  expect(call).toMatchObject({ officer: "speaking", caption: "سلام، وقتتون بخیر." });
+  expect(call).toMatchObject({ officer: "speaking", caption: "سلام، وقتتون بخیر.", messages: [] });
   await act(async () => call.mute());
   expect(call.muted).toBe(true);
   await act(async () => call.end());
-  expect(call).toMatchObject({ phase: "off", note: "ended" });
+  expect(call).toMatchObject({ phase: "off", mode: null, note: "ended" });
   expect(asked.at(-1)).toBe("/me/call/end {}");
   expect(microphone.stop).toHaveBeenCalled();
   expect(room.disconnect).toHaveBeenCalled();
+});
+it("is a call screen: what the assistant does, how long it has lasted, the microphone and the end", async () => {
+  await begin();
+  act(() => FakeRoom.last!.join());
+  expect(page.textContent).toContain("The assistant is listening");
+  await settle(65_000);
+  expect(page.querySelector("[role=timer]")!.textContent).toBe("01:05");
+  expect(buttons()).toEqual(["Chat", "Voice call", "Video call", "Mute microphone", "End call"]);
+  expect(page.querySelector("input")).toBeNull();
+  expect(page.querySelector("video")).toBeNull();
+  await press("Mute microphone");
+  expect(buttons()).toContain("Unmute microphone");
+  await press("End call");
+  expect(call.phase).toBe("off");
 });
 it("gives up when no officer comes", async () => {
   await begin();
@@ -144,14 +182,170 @@ it("stops cleanly when the user hangs up while it is still connecting", async ()
   expect(asked.filter((url) => url.endsWith("/end"))).toHaveLength(2);
 });
 
-// ---- The officer's face
+// ---- What starts, and when
+
+it("starts by itself what the platform asked for, once the user has agreed to it", async () => {
+  expect(asked).toEqual([]);
+  // Not agreed yet: what the assistant does with the user's words is there to read, and a press is the agreement.
+  expect(page.textContent).toMatch(/not a person.*outside language service.*Do not say or write numbers.*We do not record.*optional/s);
+  expect(buttons()).toEqual(["Chat", "Voice call", "Video call"]);
+  offer = { ...OFFER, start: "video", agreed: true };
+  await draw();
+  await settle();
+  expect(asked).toEqual([started("video", "en"), '/me/call/video {"on":true}']);
+  expect(call).toMatchObject({ phase: "connecting", mode: "video" });
+});
+it("does not come back by itself after the user has sent it away", async () => {
+  offer = { ...OFFER, agreed: true };
+  await draw();
+  await settle();
+  act(() => FakeRoom.last!.join());
+  await press("End call");
+  expect(asked).toEqual([started("voice", "en"), "/me/call/end {}"]);
+  // The page is loaded again in the same tab.
+  await act(async () => root.unmount());
+  root = createRoot(page);
+  await draw();
+  await settle();
+  expect(asked).toHaveLength(2);
+  // It is one press away, and that press brings it back for later visits too.
+  await press("Chat");
+  expect(asked.at(-1)).toBe(started("chat", "en"));
+  expect(sessionStorage.length).toBe(0);
+});
+it("waits for the privacy notice, and offers nothing where there is no assistant", async () => {
+  offer = { ...OFFER, ready: false, agreed: true };
+  await draw();
+  await settle();
+  expect([asked, page.textContent]).toEqual([[], ""]);
+  offer = null;
+  await draw();
+  expect(page.textContent).toBe("");
+});
+it("starts each kind with one press, as a session of its own", async () => {
+  await press("Voice call");
+  act(() => FakeRoom.last!.join());
+  const voice = FakeRoom.last!;
+  await press("Chat");
+  // The server is told of the new session and ends the old one itself: it knows then that the user only changed.
+  expect(asked).toEqual([started("voice", "en"), started("chat", "en")]);
+  expect(voice.disconnect).toHaveBeenCalled();
+  expect(microphone.stop).toHaveBeenCalledTimes(1);
+  expect(FakeRoom.all).toHaveLength(2);
+  expect(call).toMatchObject({ phase: "connecting", mode: "chat", pending: null, caption: "", since: null });
+  // What the old room still reports means nothing now.
+  act(() => voice.emit("disconnected"));
+  expect(call.phase).toBe("connecting");
+  act(() => FakeRoom.last!.join());
+  await press("Video call");
+  expect(asked.slice(2)).toEqual([started("video", "en"), '/me/call/video {"on":true}']);
+  expect(call.mode).toBe("video");
+  expect(openMicrophone).toHaveBeenCalledTimes(2);
+  // Pressing what is already open does nothing.
+  await press("Video call");
+  expect(asked).toHaveLength(4);
+});
+it("keeps the old session until the server has made the new one", async () => {
+  await press("Voice call");
+  const voice = FakeRoom.last!;
+  act(() => voice.join());
+  let open = (_: Response): void => undefined;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { open = resolve; })));
+  await press("Chat");
+  expect(call).toMatchObject({ phase: "connecting", mode: "chat" });
+  expect(voice.disconnect).not.toHaveBeenCalled();
+  open(answer());
+  await settle();
+  expect(voice.disconnect).toHaveBeenCalled();
+});
+it("leaves a chat as it is when the microphone for a call is refused", async () => {
+  await press("Chat");
+  const chat = FakeRoom.last!;
+  act(() => chat.join());
+  openMicrophone.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
+  await press("Voice call");
+  expect(call).toMatchObject({ phase: "live", mode: "chat", pending: null, note: "blocked" });
+  expect(page.textContent).toContain("may not use the microphone");
+  expect(chat.disconnect).not.toHaveBeenCalled();
+  expect(asked).toEqual([started("chat", "en")]);
+  // It can be asked for again.
+  await press("Voice call");
+  expect(call).toMatchObject({ phase: "connecting", mode: "voice", note: null });
+});
+
+// ---- A chat
+
+const write = async (text: string): Promise<void> => {
+  const input = page.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // The page of this test is not in a document, and only there does a press on the button send a form.
+  expect(page.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(!text.trim());
+  await act(async () => page.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await settle();
+};
+it("is written: no microphone, no sound, and each answer a message of its own", async () => {
+  await press("Chat");
+  const room = FakeRoom.last!;
+  expect(asked).toEqual([started("chat", "en")]);
+  expect(openMicrophone).not.toHaveBeenCalled();
+  expect(page.querySelector("input")!.disabled).toBe(true);
+  act(() => room.join());
+  expect(room.localParticipant.publishTrack).not.toHaveBeenCalled();
+  expect(buttons()).toEqual(["Chat", "Voice call", "Video call", "End chat", "Send"]);
+  expect(page.querySelector("[role=timer]")).toBeNull();
+
+  room.text!((async function* () { yield "Hello. "; yield "I am an AI assistant."; })(), { identity: "officer" });
+  await settle();
+  await write("   ");
+  expect(room.localParticipant.sendText).not.toHaveBeenCalled();
+  await write("  Which document do I need?  ");
+  expect(room.localParticipant.sendText).toHaveBeenCalledWith("Which document do I need?", { topic: "lk.chat" });
+  expect(page.querySelector("input")!.value).toBe("");
+  act(() => room.emit("participantAttributesChanged", { "lk.agent.state": "thinking" }));
+  expect(page.textContent).toContain("The assistant is writing…");
+  expect(page.querySelectorAll("[role=log] li[aria-hidden]")).toHaveLength(1);
+  // What the room sends back under the user's own name is not shown twice, and an answer without words is no message.
+  room.text!((async function* () { yield "Which document do I need?"; })(), { identity: "user" });
+  room.text!((async function* () { yield " "; })(), { identity: "officer" });
+  room.text!((async function* () { yield "Your ID card"; yield " or your passport."; })(), { identity: "officer" });
+  await settle();
+  act(() => room.emit("participantAttributesChanged", { "lk.agent.state": "listening" }));
+  expect(call.messages.map((m) => [m.mine, m.text])).toEqual([[false, "Hello. I am an AI assistant."], [true, "Which document do I need?"], [false, "Your ID card or your passport."]]);
+  expect([...page.querySelectorAll("[role=log] li")].map((li) => li.textContent)).toEqual(["Hello. I am an AI assistant.", "Which document do I need?", "Your ID card or your passport."]);
+  expect(call.caption).toBe("");
+
+  await press("End chat");
+  expect(call).toMatchObject({ phase: "off", note: "ended", messages: [] });
+  expect(asked.at(-1)).toBe("/me/call/end {}");
+});
+it("sends nothing empty, nothing endless, and nothing before the assistant is there", async () => {
+  await begin("chat");
+  const room = FakeRoom.last!;
+  act(() => call.send("too early"));
+  act(() => room.join());
+  act(() => call.send("   "));
+  expect(room.localParticipant.sendText).not.toHaveBeenCalled();
+  act(() => call.send("x".repeat(2000)));
+  expect(room.localParticipant.sendText).toHaveBeenCalledWith("x".repeat(500), { topic: "lk.chat" });
+  expect(page.querySelector("input")!.maxLength).toBe(500);
+});
+it("can begin while the user is filmed, because it makes no sound", async () => {
+  await act(async () => call.hush(true));
+  expect([...page.querySelectorAll("button")].map((b) => b.disabled)).toEqual([false, true, true]);
+  await begin("chat");
+  expect(call).toMatchObject({ phase: "connecting", mode: "chat" });
+});
+
+// ---- A video call: the officer's face, and the user's own camera
 
 const track = (kind: "audio" | "video") => ({ kind, attach: vi.fn((element?: HTMLElement) => element ?? document.createElement(kind)), detach: vi.fn(() => []) });
-const OFFER: VideoOffer = { from_start: true, optional: true, weak_network_seconds: 8 };
 const saying = (state: string): void => act(() => FakeRoom.all[0]!.emit("participantAttributesChanged", { "lk.agent.state": state }));
-/** A running call whose officer is seen. */
+/** A running video call whose officer is seen. */
 const face = async (): Promise<{ room: FakeRoom; picture: ReturnType<typeof track> }> => {
-  await begin();
+  await begin("video");
   act(() => FakeRoom.all[0]!.join());
   await settle();
   const room = FakeRoom.all.at(-1)!;
@@ -159,76 +353,90 @@ const face = async (): Promise<{ room: FakeRoom; picture: ReturnType<typeof trac
   act(() => room.emit("trackSubscribed", picture, {}, { identity: "face" }));
   return { room, picture };
 };
-const buttons = (): string[] => [...page.querySelectorAll("button")].map((b) => b.textContent!);
+const pictures = (): HTMLVideoElement[] => [...page.querySelectorAll("video")];
 
-it("does not claim to listen while a call that begins with a face waits for it", async () => {
-  offer = { ...OFFER, from_start: true };
-  await begin();
+it("does not claim to listen while it waits for its face", async () => {
+  await begin("video");
   const [voice, room] = FakeRoom.all as [FakeRoom, FakeRoom];
   act(() => voice.join());
   expect(page.textContent).toContain("Connecting…");
+  expect(page.textContent).toContain("The assistant’s picture is on its way…");
   expect(page.textContent).not.toContain("The assistant is listening");
   act(() => room.emit("trackSubscribed", track("video"), {}, { identity: "face" }));
   expect(call.video).toBe("on");
   expect(page.textContent).toContain("The assistant is listening");
 });
 it("shows the face from its own room, at the officer's first pause", async () => {
-  offer = OFFER;
-  await begin();
+  await begin("video");
   const [voice, room] = FakeRoom.all as [FakeRoom, FakeRoom];
-  expect(asked).toEqual(['/me/call {"consent":true,"language":"fa-IR","recording":null}', '/me/call/video {"on":true}']);
+  expect(asked).toEqual([started("video"), '/me/call/video {"on":true}']);
   act(() => voice.join());
   saying("speaking");
   const picture = track("video");
   act(() => room.emit("trackSubscribed", track("video"), {}, { identity: "someone" }));
   act(() => room.emit("trackSubscribed", picture, {}, { identity: "face" }));
   expect(call.video).toBe("starting");
-  expect(page.querySelector("video")).toBeNull();
   // Another sentence follows, and it may still be said in the call.
   saying("thinking");
   expect(call.video).toBe("starting");
   saying("listening");
   expect(call.video).toBe("on");
-  expect(picture.attach).toHaveBeenCalledWith(page.querySelector("video"));
+  expect(picture.attach).toHaveBeenCalledWith(page.querySelector("video[aria-label='The AI assistant’s picture']"));
   // Nothing of the user's goes into the face's room.
   expect(room.localParticipant.publishTrack).not.toHaveBeenCalled();
   expect(voice.localParticipant.publishTrack).toHaveBeenCalledTimes(1);
 });
-it("makes room for the user's own camera", async () => {
-  offer = OFFER;
-  await face();
-  const large = page.querySelector("video")!.className;
-  camera = true;
-  await draw();
-  expect(page.querySelector("video")!.className).not.toBe(large);
+it("shows the user their own camera, and sends it nowhere", async () => {
+  const getUserMedia = vi.fn(async () => ({}) as MediaStream);
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  const { room } = await face();
+  expect(pictures().map((v) => v.getAttribute("aria-label"))).toEqual(["The AI assistant’s picture", "Your camera"]);
+  expect(buttons()).toEqual(["Chat", "Voice call", "Video call", "Mute microphone", "Hide my camera picture", "End call"]);
+  expect(page.textContent).toContain("Only you see your own camera.");
+  expect(mirror.on).toBe(true);
+  // A small picture without sound, straight from the camera to the screen.
+  await mirror.open!();
+  expect(getUserMedia).toHaveBeenCalledWith({ audio: false, video: { facingMode: { ideal: "user" }, width: { ideal: 320 }, height: { ideal: 240 } } });
+  // Only the microphone ever enters a room.
+  expect(FakeRoom.all.flatMap((r) => r.localParticipant.publishTrack.mock.calls)).toEqual([[microphone]]);
+  expect(room.localParticipant.publishTrack).not.toHaveBeenCalled();
+
+  await press("Hide my camera picture");
+  expect(mirror.on).toBe(false);
+  expect(pictures()[1]!.className).toContain("hidden");
+  await press("Show my camera picture");
+  expect(mirror.on).toBe(true);
 });
-it("changes between voice and video within the same call", async () => {
-  offer = { ...OFFER, from_start: false };
-  await begin();
+it("gives the camera to a step that films, and makes room for it", async () => {
+  await face();
+  const large = pictures()[0]!.className;
+  filming = true;
+  await draw();
+  expect(mirror.on).toBe(false);
+  expect(pictures()).toHaveLength(1);
+  expect(pictures()[0]!.className).not.toBe(large);
+  expect(buttons()).toEqual(["Mute microphone", "End call"]);
+});
+it("has a face only in a video call", async () => {
+  await begin("voice");
   act(() => FakeRoom.last!.join());
-  expect(FakeRoom.all).toHaveLength(1);
   act(() => call.show());
   await settle();
-  const room = FakeRoom.all[1]!;
-  act(() => room.emit("trackSubscribed", track("video"), {}, { identity: "face" }));
-  expect(call.video).toBe("on");
-  act(() => call.hide());
-  await settle();
-  expect(call).toMatchObject({ phase: "live", video: "off", picture: null, videoNote: null });
-  expect(asked.at(-1)).toBe('/me/call/video {"on":false,"reason":"USER"}');
-  expect(room.disconnect).toHaveBeenCalled();
-  expect(FakeRoom.all[0]!.disconnect).not.toHaveBeenCalled();
-  expect(page.querySelector("video")).toBeNull();
+  expect(FakeRoom.all).toHaveLength(1);
+  expect(asked).toEqual([started("voice")]);
+  expect(mirror.open).toBeNull();
 });
-it("goes on by voice when the face is gone, and says so", async () => {
-  offer = OFFER;
+it("goes on by voice when the face is gone, says so, and can show it again", async () => {
   const { room } = await face();
   act(() => room.emit("disconnected"));
-  expect(call).toMatchObject({ phase: "live", video: "off", picture: null, videoNote: "gone" });
-  expect(page.querySelector("video")).toBeNull();
+  expect(call).toMatchObject({ phase: "live", mode: "video", video: "off", picture: null, videoNote: "gone" });
+  expect(pictures().map((v) => v.getAttribute("aria-label"))).toEqual(["Your camera"]);
+  expect(page.textContent).toContain("The call continues by voice.");
+  await press("Show the assistant");
+  expect(asked.at(-1)).toBe('/me/call/video {"on":true}');
+  expect(call).toMatchObject({ video: "starting", videoNote: null });
 });
 it("gives up the picture on a weak connection, but not for a short moment", async () => {
-  offer = OFFER;
   const { room } = await face();
   const quality = (value: string): void => act(() => room.emit("connectionQualityChanged", value, { isLocal: true }));
   quality("poor");
@@ -242,62 +450,69 @@ it("gives up the picture on a weak connection, but not for a short moment", asyn
   expect(call).toMatchObject({ phase: "live", video: "off", videoNote: "network" });
   expect(asked.at(-1)).toBe('/me/call/video {"on":false,"reason":"NETWORK"}');
 });
-it("offers only what is possible", async () => {
-  offer = { ...OFFER, optional: false };
+it("offers the picture again only while there is time for it", async () => {
   const { room } = await face();
-  const fixed = buttons().length;
   act(() => room.emit("disconnected"));
-  expect(buttons()).toHaveLength(fixed + 1); // It can be shown again.
+  expect(buttons()).toContain("Show the assistant");
   answer = () => Response.json({ error: { code: "VIDEO_LIMIT", details: [] } }, { status: 409 });
-  act(() => call.show());
-  await settle();
+  await press("Show the assistant");
   expect(call.videoNote).toBe("limit");
-  expect(buttons()).toHaveLength(fixed);
+  expect(buttons()).not.toContain("Show the assistant");
 });
-it("leaves no face behind when the user hangs up", async () => {
-  offer = OFFER;
+it("leaves no face behind when the user hangs up or changes to a voice call", async () => {
   const { room } = await face();
-  await act(async () => call.end());
+  await press("Voice call");
   expect(room.disconnect).toHaveBeenCalled();
+  expect(call).toMatchObject({ phase: "connecting", mode: "voice", video: "off", picture: null });
+  expect(pictures()).toHaveLength(0);
+  await act(async () => call.end());
   expect(call).toMatchObject({ phase: "off", video: "off", picture: null });
 });
 
 // ---- Recording
 
 const RECORDING: RecordingOffer = { terms: "audio+text;90d", video: false, required: false, transcript: true, days: 90 };
-const press = (text: string): Promise<void> => act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent === text)!.click(); });
-const ask = async (offered: RecordingOffer | null): Promise<string> => {
-  recording = offered;
+const recorded = (recording: RecordingOffer | null): CallOffer => ({ ...OFFER, modes: [{ mode: "chat", recording: null }, { mode: "voice", recording }] });
+const ask = async (recording: RecordingOffer | null): Promise<string> => {
+  offer = recorded(recording);
   await draw();
-  await press("Talk to the AI assistant");
-  return page.querySelector("dialog")!.textContent!;
+  await press("Voice call");
+  return page.querySelector("dialog")?.textContent ?? "";
 };
 
 it("says what is recorded and for how long, and takes a yes or a no", async () => {
   expect(await ask(RECORDING)).toMatch(/would like to record.*Your voice and the assistant’s voice.*written down.*90/s);
   expect(page.textContent).not.toContain("We do not record");
+  expect(page.textContent).toContain("we ask you before it starts");
+  expect(asked).toEqual([]);
   await press("Start without a recording");
-  await vi.dynamicImportSettled();
-  await settle();
-  expect(asked).toEqual(['/me/call {"consent":true,"language":"en","recording":null}']);
+  expect(asked).toEqual([started("voice", "en")]);
   expect(call.recording).toBe("none");
   await act(async () => call.end());
-  await ask(RECORDING);
+  await press("Voice call");
   await press("I agree, record and start the call");
-  await vi.dynamicImportSettled();
-  await settle();
-  expect(asked.at(-1)).toBe('/me/call {"consent":true,"language":"en","recording":"audio+text;90d"}');
+  expect(asked.at(-1)).toBe(started("voice", "en", "audio+text;90d"));
 });
-it("offers no call without a recording where there is none, and says so where nothing is recorded", async () => {
+it("offers no call without a recording where there is none, and never asks about one for a chat", async () => {
   expect(await ask({ ...RECORDING, required: true })).toContain("only possible with a recording");
   expect(buttons()).not.toContain("Start without a recording");
   await press("Close");
-  expect(await ask(null)).toContain("We do not record the call.");
-  expect(buttons()).toContain("I agree, start the call");
+  await press("Chat");
+  expect(page.querySelector("dialog")).toBeNull();
+  expect(asked).toEqual([started("chat", "en")]);
+});
+it("asks about the recording by itself, instead of starting", async () => {
+  offer = { ...recorded(RECORDING), agreed: true };
+  await draw();
+  await settle();
+  expect(asked).toEqual([]);
+  expect(page.querySelector("dialog")!.textContent).toContain("would like to record");
+  await press("Close");
+  await settle();
+  expect(page.querySelector("dialog")).toBeNull();
 });
 it("shows the sign for recording only while a recorder is there", async () => {
-  recording = RECORDING;
-  await begin(RECORDING.terms);
+  await begin("voice", RECORDING.terms);
   const room = FakeRoom.last!;
   act(() => room.join());
   expect(call.recording).toBe("waiting");
@@ -314,14 +529,17 @@ it("shows the sign for recording only while a recorder is there", async () => {
   expect(call.recording).toBe("on");
 });
 it("counts the recorder in the face's room, and never hides one", async () => {
-  offer = OFFER;
   const { room } = await face();
   // Not agreed to, so this must not happen. If it does, the user sees it.
   act(() => room.recorder(true));
   expect(call.recording).toBe("on");
+  expect(page.textContent).toContain("Recording");
   act(() => room.emit("disconnected"));
   expect(call.recording).toBe("none");
 });
+
+// ---- While the user is filmed
+
 it("is quiet both ways while the user is filmed, and leaves the microphone as it was", async () => {
   await begin();
   const room = FakeRoom.last!;
@@ -329,14 +547,14 @@ it("is quiet both ways while the user is filmed, and leaves the microphone as it
   const sound = document.createElement("audio");
   act(() => room.emit("trackSubscribed", { kind: "audio", attach: () => sound }));
   await act(async () => call.hush(true));
-  expect([microphone.isMuted, sound.muted, call.muted]).toEqual([true, true, false]);
+  expect([microphone.isMuted, sound.muted, call.muted, call.quiet]).toEqual([true, true, false, true]);
   // A press on the button cannot open it again, and a voice that arrives now is not heard either.
   await act(async () => call.mute());
   const late = document.createElement("audio");
   act(() => room.emit("trackSubscribed", { kind: "audio", attach: () => late }));
   expect([microphone.isMuted, late.muted]).toEqual([true, true]);
   await act(async () => call.hush(false));
-  expect([microphone.isMuted, sound.muted, late.muted]).toEqual([false, false, false]);
+  expect([microphone.isMuted, sound.muted, late.muted, call.quiet]).toEqual([false, false, false, false]);
 
   await act(async () => call.mute());
   await act(async () => call.hush(true));
@@ -350,4 +568,35 @@ it("does not start a call while the user is filmed", async () => {
   await act(async () => call.hush(false));
   await begin();
   expect(call.phase).toBe("connecting");
+});
+
+// ---- The privacy notice
+
+const STEP: CurrentStep = { id: "stp_1", type: "WELCOME", problem: null, checking: false };
+const welcome = async (view: Partial<Verification>): Promise<() => void> => {
+  const next = vi.fn(async () => undefined);
+  const whole = { platform: { name: "Example" }, account: "sara", due_at: null, retention_days: { face: 30, documents: 90 }, steps: [], call: null, ...view } as unknown as Verification;
+  // From its first screen, whatever was shown before.
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><WelcomeStep view={whole} step={STEP} next={next} call={{ hush: vi.fn(), borrow: () => null }} /></Providers>));
+  await press("Start");
+  await act(async () => page.querySelector<HTMLInputElement>("input[name=privacy]")!.click());
+  return next;
+};
+it("says with the privacy notice what the assistant does, and starts it on a yes", async () => {
+  const next = await welcome({ call: { ...OFFER, start: "video", ready: false } });
+  expect(page.textContent).toMatch(/AI assistant.*not a person.*In a chat.*In a voice call.*In a video call.*your own camera picture stays on your device.*optional/s);
+  await press("I agree, start the video call");
+  expect(asked).toEqual(['/me/steps/stp_1/consents {"privacy":true,"biometric":false,"assistant":true,"language":"en"}']);
+  expect(next).toHaveBeenCalled();
+});
+it("goes on without the assistant on a no, and says nothing of it where there is none", async () => {
+  await welcome({ call: { ...OFFER, ready: false } });
+  await press("Continue without the assistant");
+  expect(asked).toEqual(['/me/steps/stp_1/consents {"privacy":true,"biometric":false,"assistant":false,"language":"en"}']);
+  asked.length = 0;
+  await welcome({});
+  expect(page.textContent).not.toContain("assistant");
+  await press("Save my choices");
+  expect(asked).toEqual(['/me/steps/stp_1/consents {"privacy":true,"biometric":false,"assistant":false,"language":"en"}']);
 });

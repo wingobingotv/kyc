@@ -70,7 +70,10 @@ export async function publish(app: App, tx: Tx, tenant: Tenant, c: FullCase, typ
 
 export const callSettings = (tx: Tx, tenantId: string): Promise<CallSettings> => tx.callSettings.findUniqueOrThrow({ where: { tenantId } });
 /** Without a provider for the face, video cases are refused. Ones that are open already continue by voice. */
-export const callAllowed = (app: App, settings: CallSettings, mode: string): boolean => app.rooms !== null && settings.modes.includes(mode) && (mode === "voice" || app.config.faces);
+export const callAllowed = (app: App, settings: CallSettings, mode: string): boolean => app.rooms !== null && settings.modes.includes(mode) && (mode === "voice" || mode === "chat" || app.config.faces);
+/** The three ways to be with the assistant. A case asks for one of them, or for `hybrid`, which is voice or video. */
+export const SESSION_MODES = ["chat", "voice", "video"] as const;
+export type SessionMode = (typeof SESSION_MODES)[number];
 
 export interface CreateCaseInput {
   external_user_id: string;

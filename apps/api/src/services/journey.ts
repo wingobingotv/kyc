@@ -4,16 +4,16 @@ import type { DocumentReading, EngineOutcome } from "../adapters/engines.js";
 import { agrees, checkDocument, normalizeReading, prefill, type DocumentDetails, type ReadField } from "../domain/document.js";
 import { afterFailedTry, BACKGROUND_STEPS, BIOMETRIC_STEPS, currentUserStep, HANDED_OVER, isDone, readyToSubmit, STEPS_WITH_ALTERNATIVE, type StepStatus } from "../domain/workflow.js";
 import type { CallSettings, IdentityDocument, RecordingSettings, Session, Step, Tenant } from "../gen/client.js";
-import { callSettings, definitionOf, loadCase, lockCase, transition, type FullCase } from "./cases.js";
+import { callSettings, definitionOf, loadCase, lockCase, SESSION_MODES, transition, type FullCase, type SessionMode } from "./cases.js";
 import { listensOutside, speechSettings } from "./declarations.js";
 import { addEvidence, checkImage, dropObject, storeObject } from "./evidence.js";
-import { recordingMissing, recordingOffer, recordingSettings } from "./recordings.js";
+import { recordingMissing, recordingOffer, recordingSettings, type RecordingOffer } from "./recordings.js";
 import { enginesFor } from "./providers.js";
 import { audit, ENGINE, timeline } from "./records.js";
 import { activateNext } from "./sessions.js";
 
 /** The notice texts live in the web app under this version. Change both together. */
-export const CONSENT_VERSION = "2026-12-25";
+export const CONSENT_VERSION = "2026-12-26";
 
 export interface UserContext {
   session: Session;
@@ -52,13 +52,15 @@ export async function advance(app: App, tx: Tx, tenant: Tenant, caseId: string):
   await tx.job.create({ data: { id: uuid(), tenantId: tenant.id, caseId, kind: "PROCESS_CASE", nextAttemptAt: app.now(), createdAt: app.now() } });
 }
 
-export async function welcome(app: App, user: UserContext, stepId: string, consents: { privacy: boolean; biometric: boolean }, language: string): Promise<void> {
+export async function welcome(app: App, user: UserContext, stepId: string, consents: { privacy: boolean; biometric: boolean; assistant: boolean }, language: string): Promise<void> {
   if (!consents.privacy) throw new ApiError(400, "CONSENT_REQUIRED", "The privacy notice has to be accepted to continue here.");
   await onCurrentStep(app, user, stepId, ["WELCOME"], async (tx, c, step) => {
-    for (const [kind, accepted] of [["PRIVACY", consents.privacy], ["BIOMETRIC", consents.biometric]] as const) {
+    // The same page names the assistant and what it uses. With this consent it starts by itself after this step.
+    const offer = consents.assistant ? callOffer(app, await callSettings(tx, user.tenant.id), await recordingSettings(tx, user.tenant.id), c) : null;
+    for (const [kind, accepted] of [["PRIVACY", consents.privacy], ["BIOMETRIC", consents.biometric], ...(offer ? [[consentFor(offer.start), true]] : [])] as [string, boolean][]) {
       await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind, textVersion: CONSENT_VERSION, language, accepted, createdAt: app.now() } });
     }
-    await audit(app, tx, { tenantId: user.tenant.id, actor: USER, action: "consent.record", targetType: "case", targetId: publicId("case", c.id), caseId: c.id, data: { version: CONSENT_VERSION, biometric: consents.biometric } });
+    await audit(app, tx, { tenantId: user.tenant.id, actor: USER, action: "consent.record", targetType: "case", targetId: publicId("case", c.id), caseId: c.id, data: { version: CONSENT_VERSION, biometric: consents.biometric, assistant: offer?.start ?? null } });
     if (!consents.biometric) {
       // A free choice needs a real alternative: a person handles these steps. They are not passed and not skipped.
       for (const s of c.steps.filter((x) => (BIOMETRIC_STEPS as string[]).includes(x.type))) await setStep(app, tx, user, s, "NEEDS_REVIEW", "BIOMETRIC_DECLINED", s.attempts);
@@ -240,16 +242,33 @@ export async function requestSupport(app: App, user: UserContext, kind: string):
   });
 }
 
-/** A call is offered only after the first step: no microphone before the privacy notice has been accepted. */
-export function callAvailable(app: App, settings: CallSettings, recording: RecordingSettings, c: FullCase): boolean {
-  return app.rooms !== null && !recordingMissing(app, recording, c) && c.callMode !== "guided" && settings.modes.includes(c.callMode) && c.status === "IN_PROGRESS"
-    && c.steps.some((s) => s.type === "WELCOME" && isDone(s.status)) && currentUserStep(c.steps) !== undefined;
+/** The assistant in one case. */
+export interface CallOffer {
+  /** What the platform asked for. It starts by itself, once the user has agreed to it. */
+  start: SessionMode;
+  /** Everything the user may change to, `start` among them, each with what is recorded of it. */
+  modes: { mode: SessionMode; recording: RecordingOffer | null }[];
+  /** Only after the first step: no microphone before the privacy notice has been accepted. */
+  ready: boolean;
+  weak_network_seconds: number;
 }
-/** Whether the officer can have a face in this case, and who may switch it. */
-export function videoOffer(app: App, settings: CallSettings, c: Pick<FullCase, "callMode">): { from_start: boolean; optional: boolean; weak_network_seconds: number } | null {
-  if (!app.config.faces || (c.callMode !== "video" && c.callMode !== "hybrid")) return null;
-  const optional = c.callMode === "hybrid";
-  return { from_start: !optional || settings.hybridStartsWithVideo, optional, weak_network_seconds: settings.weakNetworkSeconds };
+/** What a consent to the assistant is recorded as. In a chat nothing is spoken. */
+export const consentFor = (mode: SessionMode): string => (mode === "chat" ? "CHAT" : "VOICE_CALL");
+
+/** Null when this case has no assistant: the platform did not ask for one, or has taken its kind away since. */
+export function callOffer(app: App, settings: CallSettings, recording: RecordingSettings, c: FullCase): CallOffer | null {
+  if (!app.rooms || recordingMissing(app, recording, c) || c.callMode === "guided" || !settings.modes.includes(c.callMode) || c.status !== "IN_PROGRESS" || !currentUserStep(c.steps)) return null;
+  const has = (...modes: string[]): boolean => modes.some((m) => settings.modes.includes(m));
+  // Nothing of a chat can be recorded, so a platform that wants every call recorded has none.
+  const allowed = { chat: has("chat") && !recordingOffer(app, recording, c, "voice")?.required, voice: has("voice", "hybrid"), video: app.config.faces && has("video", "hybrid") };
+  const asked: SessionMode = c.callMode === "chat" ? "chat" : c.callMode === "voice" || (c.callMode === "hybrid" && !settings.hybridStartsWithVideo) ? "voice" : "video";
+  // Without a provider for the face, a call that should have one goes on by voice.
+  const start = asked === "video" && !allowed.video ? "voice" : asked;
+  if (start === "chat" && !allowed.chat) return null;
+  return {
+    start, ready: c.steps.some((s) => s.type === "WELCOME" && isDone(s.status)), weak_network_seconds: settings.weakNetworkSeconds,
+    modes: SESSION_MODES.filter((mode) => mode === start || allowed[mode]).map((mode) => ({ mode, recording: recordingOffer(app, recording, c, mode) })),
+  };
 }
 
 /** Enough for people to recognise their own account, and to notice when it is someone else's. */
@@ -268,6 +287,9 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
     const recording = await recordingSettings(tx, user.tenant.id);
     const current = c.status === "IN_PROGRESS" ? currentUserStep(c.steps) : undefined;
     const visible = c.steps.filter((s) => !(BACKGROUND_STEPS as string[]).includes(s.type) && s.status !== "NOT_APPLICABLE");
+    const offer = callOffer(app, settings, recording, c);
+    // Given with the privacy notice, or with the press that started an earlier session. An older text said nothing of a start by itself.
+    const agreed = offer !== null && (await tx.consent.count({ where: { caseId: c.id, kind: consentFor(offer.start), textVersion: CONSENT_VERSION, accepted: true } })) > 0;
     return {
       case_id: publicId("case", c.id),
       status: c.status,
@@ -275,9 +297,8 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
       due_at: c.dueAt?.toISOString() ?? null,
       account: accountHint(c.externalUser.externalId, c.externalUser.emailEnc ? cipherFor(app, user.tenant).readText(c.externalUser.emailEnc, `user:${c.externalUserId}:email`) : null),
       platform: { name: user.tenant.name, support_url: user.tenant.supportUrl, return_url: user.session.returnUrl, login_url: user.tenant.loginUrl },
-      call_available: callAvailable(app, settings, recording, c),
-      call_video: videoOffer(app, settings, c),
-      call_recording: recordingOffer(app, recording, c),
+      // Null: this case has no assistant. `agreed`: its first session may start without another question.
+      call: offer && { ...offer, agreed },
       consent_version: CONSENT_VERSION,
       retention_days: { face: user.tenant.selfieRetentionDays, documents: user.tenant.evidenceRetentionDays },
       documents: definitionOf(c).documents,

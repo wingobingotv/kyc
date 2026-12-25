@@ -37,11 +37,21 @@ export interface Verification {
   declaration: { outside: boolean } | null;
   steps: { id: string; type: string; done: boolean }[];
   current_step: CurrentStep | null;
-  call_available: boolean;
-  /** Null: calls have a voice only. */
-  call_video: VideoOffer | null;
-  /** Null: calls are not recorded. */
-  call_recording: RecordingOffer | null;
+  /** Null: this verification has no assistant, or none right now. */
+  call: CallOffer | null;
+}
+/** Chat, voice call and video call. Each is a session of its own. */
+export type SessionMode = "chat" | "voice" | "video";
+export interface CallOffer {
+  /** What the platform asked for. It starts by itself. */
+  start: SessionMode;
+  /** Everything the user may change to, with the recording that each would have. Null: not recorded. */
+  modes: { mode: SessionMode; recording: RecordingOffer | null }[];
+  /** The privacy notice is behind the user. */
+  ready: boolean;
+  /** The user has agreed to the assistant in the way it starts, to the text that is shown today. */
+  agreed: boolean;
+  weak_network_seconds: number;
 }
 export interface RecordingOffer {
   /** Goes back to the server as it is, when the user has agreed to what it stands for. */
@@ -50,12 +60,6 @@ export interface RecordingOffer {
   required: boolean;
   transcript: boolean;
   days: number;
-}
-export interface VideoOffer {
-  from_start: boolean;
-  /** The user may take the face away. */
-  optional: boolean;
-  weak_network_seconds: number;
 }
 export interface StepProps {
   view: Verification;

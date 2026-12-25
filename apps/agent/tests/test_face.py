@@ -308,7 +308,7 @@ async def test_the_log_says_why_the_service_refused(refusal: str, shown: str, ca
 
 async def test_a_call_that_begins_with_a_face_has_its_first_word_from_the_face() -> None:
     kyc, mask = Kyc(), Mask()
-    kyc.face_first = True
+    kyc.mode = "video"
     async with scene(kyc, lambda: mask) as on:
         # The page asks for the face a moment after it has joined.
         await asyncio.sleep(0.1)
@@ -323,7 +323,7 @@ async def test_a_call_that_begins_with_a_face_has_its_first_word_from_the_face()
 @pytest.mark.parametrize("why", ["never asked for", "never appears", "taken away"])
 async def test_it_does_not_wait_for_ever(why: str) -> None:
     kyc, mask = Kyc(), Mask()
-    kyc.face_first, mask.appears = True, False
+    kyc.mode, mask.appears = "video", False
     if why != "never asked for":
         kyc.show()
     async with scene(kyc, lambda: mask) as on:
@@ -337,7 +337,7 @@ async def test_it_does_not_wait_for_ever(why: str) -> None:
 
 async def test_the_wait_ends_with_the_call() -> None:
     kyc = Kyc()
-    kyc.face_first = True
+    kyc.mode = "video"
     async with scene(kyc, lambda: Mask()) as on:
         kyc.over = True
         assert await on.attending is None

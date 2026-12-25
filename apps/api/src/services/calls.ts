@@ -3,16 +3,16 @@ import { newToken, sha256, uuid } from "../core/crypto.js";
 import { explain, guide, type OfficerTool, type Topic } from "../domain/officer.js";
 import { currentUserStep, isDone } from "../domain/workflow.js";
 import type { Call, Recording, Session, Tenant } from "../gen/client.js";
-import { callSettings, definitionOf, loadCase, lockCase } from "./cases.js";
-import { callAvailable, CONSENT_VERSION, requestSupport, videoOffer, type UserContext } from "./journey.js";
+import { callSettings, definitionOf, loadCase, lockCase, type SessionMode } from "./cases.js";
+import { callOffer, CONSENT_VERSION, consentFor, requestSupport, type UserContext } from "./journey.js";
 import { sentenceToRead } from "./declarations.js";
 import { officerFor, type OfficerVoice } from "./officers.js";
 import { providerSettings, providerView } from "./providers.js";
-import { followRecorders, recordingOffer, recordingSettings, startRecorder } from "./recordings.js";
+import { followRecorders, recordingSettings, startRecorder } from "./recordings.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
 
-/** Enough for a bad connection, and a limit on what one case can cost. */
-const CALLS_PER_DAY = 10;
+/** Enough for a bad connection and for changing between chat, voice and video, each of which is a call of its own. Still a limit on what one case can cost. */
+const CALLS_PER_DAY = 30;
 /** Each time the face is shown the provider starts a new session. */
 const FACES_PER_CALL = 5;
 const LATE_MS = 5 * 60_000;
@@ -20,8 +20,8 @@ const OPEN = ["STARTING", "ACTIVE"] as const;
 const OFFICER: Actor = { type: "officer", id: null };
 export const END_REASONS = ["USER", "USER_LEFT", "OFFICER", "CASE_FINISHED", "TIME_LIMIT", "PROVIDER_FAILURE"] as const;
 export type EndReason = (typeof END_REASONS)[number];
-/** Why the page takes the face away, and why the officer does. */
-export const VIDEO_OFF = ["USER", "NETWORK", "PROVIDER_FAILURE"] as const;
+/** Why the page takes the face away, and why the officer does. Someone who wants no face changes to a voice call. */
+export const VIDEO_OFF = ["NETWORK", "PROVIDER_FAILURE"] as const;
 export type VideoOff = (typeof VIDEO_OFF)[number];
 export const FACE_ENDS = ["TIME_LIMIT", "PROVIDER_FAILURE"] as const;
 export type FaceEnd = (typeof FACE_ENDS)[number];
@@ -55,29 +55,34 @@ async function finish(app: App, tx: Tx, call: Call, status: "ENDED" | "FAILED", 
   return count === 1;
 }
 
-/** `recording` is what the user agreed to have recorded, in the words of the offer they saw, or null when they did not agree. */
-export async function startCall(app: App, user: UserContext, language: string, recording: string | null): Promise<{ url: string; token: string }> {
+/**
+ * `mode`: chat, voice or video, or null for what the platform asked for. A session that is still open ends: each mode is a session of its own.
+ * `recording` is what the user agreed to have recorded, in the words of the offer they saw, or null when they did not agree.
+ */
+export async function startCall(app: App, user: UserContext, language: string, recording: string | null, mode: SessionMode | null = null): Promise<{ url: string; token: string; mode: SessionMode }> {
   const { token: secret, hash } = newToken();
   const { call, replaced, record } = await forTenant(app, user.tenant.id, async (tx) => {
     const c = await lockCase(tx, user.session.caseId);
     const settings = await callSettings(tx, user.tenant.id);
     const wanted = await recordingSettings(tx, user.tenant.id);
-    if (!callAvailable(app, settings, wanted, c)) throw unavailable(409);
-    const offer = recordingOffer(app, wanted, c);
+    const sessions = callOffer(app, settings, wanted, c);
+    const chosen = sessions?.ready ? sessions.modes.find((m) => m.mode === (mode ?? sessions.start)) : undefined;
+    if (!chosen) throw unavailable(409);
+    const offer = chosen.recording;
     if (recording !== null && recording !== offer?.terms) throw new ApiError(409, "RECORDING_CHANGED", "What is recorded has changed. Show the user the new text and ask again.");
     if (recording === null && offer?.required) throw new ApiError(409, "RECORDING_REQUIRED", "This platform has no calls without a recording. Continue on the screen.");
     const today = await tx.call.count({ where: { caseId: c.id, createdAt: { gt: new Date(app.now().getTime() - 24 * 60 * 60_000) } } });
     if (today >= CALLS_PER_DAY) throw new ApiError(409, "CALL_LIMIT", "No more calls are possible today. Continue on the screen.");
     const open = await tx.call.findMany({ where: { caseId: c.id, status: { in: [...OPEN] } } });
     for (const old of open) await finish(app, tx, old, "ENDED", "REPLACED", ENGINE);
-    // Speech goes to an outside provider, so it has its own consent, given with the button that starts the call.
-    await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: "VOICE_CALL", textVersion: CONSENT_VERSION, language, accepted: true, createdAt: app.now() } });
+    // What is said or written goes to outside providers, so it has its own consent: given with the privacy notice, or with the press that chose this mode.
+    await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: consentFor(chosen.mode), textVersion: CONSENT_VERSION, language, accepted: true, createdAt: app.now() } });
     if (offer) await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: "CALL_RECORDING", textVersion: `${CONSENT_VERSION}/${offer.terms}`, language, accepted: recording !== null, createdAt: app.now() } });
     const created = await tx.call.create({
-      data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, sessionId: user.session.id, officerId: (await officerFor(tx, language, c.workflowKey))?.id ?? null, language, tokenHash: new Uint8Array(hash), expiresAt: new Date(app.now().getTime() + settings.callMinutes * 60_000), createdAt: app.now() },
+      data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, sessionId: user.session.id, officerId: (await officerFor(tx, language, c.workflowKey))?.id ?? null, language, mode: chosen.mode, tokenHash: new Uint8Array(hash), expiresAt: new Date(app.now().getTime() + settings.callMinutes * 60_000), createdAt: app.now() },
     });
     await timeline(app, tx, user.tenant.id, c.id, "call.started", { type: "user", id: null });
-    await audit(app, tx, { tenantId: user.tenant.id, actor: { type: "user", id: null }, action: "call.start", targetType: "call", targetId: roomOf(created), caseId: c.id, data: { consent: CONSENT_VERSION, recording } });
+    await audit(app, tx, { tenantId: user.tenant.id, actor: { type: "user", id: null }, action: "call.start", targetType: "call", targetId: roomOf(created), caseId: c.id, data: { consent: CONSENT_VERSION, recording, mode: chosen.mode } });
     // Only now, in the same transaction as the consent. Without this row no recorder is ever started.
     const record = offer && recording !== null
       ? await tx.recording.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, callId: created.id, mode: offer.video ? "video" : "audio", required: offer.required, transcript: offer.transcript, quality: wanted.quality, retentionDays: offer.days, createdAt: app.now() } })
@@ -86,10 +91,11 @@ export async function startCall(app: App, user: UserContext, language: string, r
   });
   await closeRooms(app, replaced);
   try {
-    await app.rooms!.open(roomOf(call), JSON.stringify({ token: secret }));
+    // `resumed`: the user changed the mode, or came back, while a session was open. The officer then does not introduce itself at length again.
+    await app.rooms!.open(roomOf(call), JSON.stringify({ token: secret, resumed: replaced.length > 0 }));
     // Before the user can enter, so that the recording has the first word too.
     if (record && !(await startRecorder(app, record, "CALL", roomOf(call))) && record.required) throw new Error("Not recorded");
-    return { url: app.rooms!.publicUrl, token: await app.rooms!.userToken(roomOf(call)) };
+    return { url: app.rooms!.publicUrl, token: await app.rooms!.userToken(roomOf(call), call.mode === "chat"), mode: call.mode as SessionMode };
   } catch (err) {
     app.log.error({ call: call.id, error: err instanceof Error ? err.name : "Error" }, "call not started");
     await forTenant(app, user.tenant.id, (tx) => finish(app, tx, call, "FAILED", "PROVIDER_FAILURE", ENGINE));
@@ -115,12 +121,12 @@ async function openCall(tx: Tx, user: UserContext): Promise<Call | null> {
   return tx.call.findFirst({ where: { sessionId: user.session.id, status: { in: [...OPEN] } } });
 }
 
-/** Gives the officer a face beside the running call. The call itself is not touched. */
+/** Gives the officer of a video call its face, in a room beside the call. The call itself is not touched. */
 export async function showFace(app: App, user: UserContext): Promise<{ url: string; token: string }> {
   const { before, call } = await forTenant(app, user.tenant.id, async (tx) => {
     const settings = await callSettings(tx, user.tenant.id);
     const open = await openCall(tx, user);
-    if (!open || !videoOffer(app, settings, await loadCase(tx, open.caseId))) throw noVideo(409);
+    if (!open || open.mode !== "video" || !app.config.faces) throw noVideo(409);
     if (open.faceNumber >= FACES_PER_CALL || faceSeconds(app, open) >= settings.videoMinutes * 60) throw new ApiError(409, "VIDEO_LIMIT", "The time with video is used up. The call goes on by voice.");
     const now = await tx.call.update({ where: { id: open.id }, data: { faceNumber: open.faceNumber + 1, faceSince: app.now(), faceSeconds: faceSeconds(app, open) } });
     await audit(app, tx, { tenantId: user.tenant.id, actor: { type: "user", id: null }, action: "call.video", targetType: "call", targetId: roomOf(open), caseId: open.caseId, data: { on: true } });
@@ -152,11 +158,7 @@ async function dropFace(app: App, call: Call, reason: VideoOff | FaceEnd): Promi
 }
 
 export async function hideFace(app: App, user: UserContext, reason: VideoOff): Promise<void> {
-  const call = await forTenant(app, user.tenant.id, async (tx) => {
-    const open = await openCall(tx, user);
-    if (open && reason === "USER" && !videoOffer(app, await callSettings(tx, user.tenant.id), await loadCase(tx, open.caseId))?.optional) throw noVideo(409);
-    return open;
-  });
+  const call = await forTenant(app, user.tenant.id, (tx) => openCall(tx, user));
   if (call) await dropFace(app, call, reason);
 }
 
@@ -204,12 +206,10 @@ async function situation(app: App, tx: Tx, tenant: Tenant, call: Call): Promise<
 
 /** Asked every second or two during a call. The screen is the user's, so this is how the officer sees what happened there. */
 export async function officerView(app: App, { call, tenant }: OfficerContext): Promise<object> {
-  const { now, settings, mode } = await forTenant(app, tenant.id, async (tx) => ({
-    now: await situation(app, tx, tenant, call), settings: await callSettings(tx, tenant.id), mode: await tx.case.findFirstOrThrow({ where: { id: call.caseId }, select: { callMode: true } }),
-  }));
+  const { now, settings } = await forTenant(app, tenant.id, async (tx) => ({ now: await situation(app, tx, tenant, call), settings: await callSettings(tx, tenant.id) }));
   const face = call.faceSince ? { number: call.faceNumber, ends_at: new Date(call.faceSince.getTime() + (settings.videoMinutes * 60 - call.faceSeconds) * 1000).toISOString() } : null;
   const recording = await recordingOf(app, call);
-  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face, face_first: videoOffer(app, settings, mode)?.from_start ?? false };
+  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face, mode: call.mode };
 }
 
 /** Asked once, before the first word: who speaks, with which voice and through which services. Holds no key and nothing about the user. */

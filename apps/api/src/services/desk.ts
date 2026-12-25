@@ -2,7 +2,7 @@ import { ApiError, notFound, publicId, readId, type App, type Prisma, type Tx } 
 import { OPEN_STATUSES } from "../domain/workflow.js";
 import type { Admin, CasePriority, CaseStatus, Tenant } from "../gen/client.js";
 import { MAY } from "./admins.js";
-import { lockCase } from "./cases.js";
+import { lockCase, SESSION_MODES, type SessionMode } from "./cases.js";
 import { audit, timeline, type Actor } from "./records.js";
 
 export interface CaseFilter {
@@ -127,7 +127,7 @@ const seconds = (from: Date, to: Date): number => (to.getTime() - from.getTime()
 export async function overview(app: App, tx: Tx, me: Admin, filter: CaseFilter): Promise<object> {
   const where = matching(filter, me);
   const cases = await tx.case.findMany({ where, select: { status: true, createdAt: true, submittedAt: true, decidedAt: true, escalatedAt: true } });
-  const calls = await tx.call.findMany({ where: { case: where }, select: { startedAt: true, endedAt: true, faceNumber: true, faceSeconds: true, endReason: true } });
+  const calls = await tx.call.findMany({ where: { case: where }, select: { mode: true, startedAt: true, endedAt: true, faceSeconds: true, endReason: true } });
   const recordings = await tx.recording.groupBy({ by: ["status"], where: { case: where }, _count: true });
   const recorded = (...status: string[]): number => recordings.filter((r) => status.includes(r.status)).reduce((sum, r) => sum + r._count, 0);
   const submitted = cases.filter((c) => c.submittedAt);
@@ -142,8 +142,9 @@ export async function overview(app: App, tx: Tx, me: Admin, filter: CaseFilter):
     median_seconds_to_submit: median(submitted.map((c) => seconds(c.createdAt, c.submittedAt!))),
     median_seconds_to_decide: median(cases.filter((c) => c.submittedAt && c.decidedAt).map((c) => seconds(c.submittedAt!, c.decidedAt!))),
     calls: {
-      voice: calls.filter((c) => c.startedAt && !c.faceNumber).length, video: calls.filter((c) => c.startedAt && c.faceNumber).length,
-      seconds: Math.round(calls.reduce((sum, c) => sum + (c.startedAt && c.endedAt ? seconds(c.startedAt, c.endedAt) : 0), 0)), face_seconds: calls.reduce((sum, c) => sum + c.faceSeconds, 0),
+      ...Object.fromEntries(SESSION_MODES.map((mode) => [mode, calls.filter((c) => c.startedAt && c.mode === mode).length])) as Record<SessionMode, number>,
+      // Of calls. A chat stays open beside the steps and costs nothing by the minute.
+      seconds: Math.round(calls.reduce((sum, c) => sum + (c.mode !== "chat" && c.startedAt && c.endedAt ? seconds(c.startedAt, c.endedAt) : 0), 0)), face_seconds: calls.reduce((sum, c) => sum + c.faceSeconds, 0),
       failed: calls.filter((c) => c.endReason === "PROVIDER_FAILURE").length,
     },
     recordings: { complete: recorded("COMPLETED"), partial: recorded("PARTIAL"), failed: recorded("FAILED") },

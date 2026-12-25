@@ -7,7 +7,7 @@ import { ApiError, asPlatform, cipherFor, forTenant, notFound, publicId, type Ap
 import { uuid } from "../core/crypto.js";
 import { currentUserStep, OPEN_STATUSES } from "../domain/workflow.js";
 import type { Call, Case, Recording, RecordingPart, RecordingSettings, RecordingStatus, Tenant } from "../gen/client.js";
-import { loadCase, publish } from "./cases.js";
+import { loadCase, publish, type SessionMode } from "./cases.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
 import { forgetText } from "./reports.js";
 
@@ -37,10 +37,10 @@ export interface RecordingOffer {
 }
 export const recordingSettings = (tx: Tx, tenantId: string): Promise<RecordingSettings> => tx.recordingSettings.findUniqueOrThrow({ where: { tenantId } });
 
-/** Null when calls in this case are not recorded. */
-export function recordingOffer(app: App, s: RecordingSettings, c: Pick<Case, "recordCalls" | "callMode">): RecordingOffer | null {
-  if (!app.config.recordingsDir || s.mode === "off" || !c.recordCalls) return null;
-  const video = s.mode === "video" && app.config.faces && (c.callMode === "video" || c.callMode === "hybrid");
+/** Null when a session of this kind is not recorded in this case. A chat has no sound and no picture, so it never is. */
+export function recordingOffer(app: App, s: RecordingSettings, c: Pick<Case, "recordCalls">, mode: SessionMode): RecordingOffer | null {
+  if (!app.config.recordingsDir || s.mode === "off" || !c.recordCalls || mode === "chat") return null;
+  const video = s.mode === "video" && app.config.faces && mode === "video";
   const terms = `${video ? "video" : "audio"}${s.transcript ? "+text" : ""};${s.retentionDays}d${s.required ? ";required" : ""}`;
   return { terms, video, required: s.required, transcript: s.transcript, days: s.retentionDays };
 }

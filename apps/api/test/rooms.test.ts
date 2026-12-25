@@ -65,7 +65,11 @@ it("lets only the provider of the face send into its own room, with the rights t
   for (const who of ["user", "officer"] as const) expect(await video(who)).toEqual({ ...base, canPublish: false, canPublishData: false });
 });
 it("gives the user a short ticket for one room, for the microphone and nothing else", async () => {
-  const claims = await new TokenVerifier("kyc", SECRET).verify(await rooms.userToken("call_1"));
+  const claims = await new TokenVerifier("kyc", SECRET).verify(await rooms.userToken("call_1", false));
   expect(claims.video).toEqual({ roomJoin: true, room: "call_1", canSubscribe: true, canPublish: true, canPublishSources: ["microphone"], canPublishData: false, canUpdateOwnMetadata: false });
   expect(claims.exp! - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(600);
+});
+it("lets the user of a chat write, and send no sound or picture", async () => {
+  const claims = await new TokenVerifier("kyc", SECRET).verify(await rooms.userToken("call_1", true));
+  expect(claims.video).toEqual({ roomJoin: true, room: "call_1", canSubscribe: true, canPublish: false, canPublishSources: [], canPublishData: true, canUpdateOwnMetadata: false });
 });

@@ -47,7 +47,7 @@ function Form({ saved }: { saved: CallSettingsData }): ReactNode {
         {ready.calls ? null : <Notice tone="warn">{t("calls.notReady")}</Notice>}
         <fieldset className="grid gap-2">
           <legend className="sr-only">{t("calls.kinds")}</legend>
-          {["voice", "video", "hybrid"].map((mode) => (
+          {["chat", "voice", "video", "hybrid"].map((mode) => (
             <Choice key={mode} type="checkbox" name={mode} checked={has(mode)} onChange={(on) => change({ modes: on ? [...form.modes, mode] : form.modes.filter((m) => m !== mode) })} title={code("mode", mode)} detail={t(`calls.${mode as "voice"}.detail`)} />
           ))}
         </fieldset>

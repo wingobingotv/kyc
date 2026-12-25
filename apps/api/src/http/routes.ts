@@ -10,7 +10,7 @@ import { FACT_NAME, RULE_MODES, type RuleDefinition } from "../domain/rules.js";
 import { OPEN_STATUSES } from "../domain/workflow.js";
 import { addNote, handleSupport, MAY, redeliver, reviewView, signIn, signOut } from "../services/admins.js";
 import * as calls from "../services/calls.js";
-import { cancelCase, caseView, createCase, decide, extendCase, loadCase, requestResubmission, statusView, type CreateCaseInput } from "../services/cases.js";
+import { cancelCase, caseView, createCase, decide, extendCase, loadCase, requestResubmission, SESSION_MODES, statusView, type CreateCaseInput, type SessionMode } from "../services/cases.js";
 import { LANGUAGES, type Language } from "../domain/declaration.js";
 import * as declarations from "../services/declarations.js";
 import * as desk from "../services/desk.js";
@@ -35,7 +35,7 @@ const code = Joi.string().pattern(/^[A-Z][A-Z0-9_]{1,63}$/);
 const language = Joi.string().valid("fa-IR", "ar", "en", "fr");
 const version = Joi.number().integer().min(1).required();
 const decision = Joi.object({ expected_version: version, reason_code: code.required() });
-const callMode = Joi.string().valid("video", "voice", "hybrid", "guided");
+const callMode = Joi.string().valid("video", "voice", "chat", "hybrid", "guided");
 const restriction = Joi.string().valid("NONE", "NOTIFY_ONLY", "WITHDRAWAL_BLOCKED", "FINANCIAL_BLOCKED", "GAMEPLAY_BLOCKED", "RESTRICTED_ACCESS");
 const priority = Joi.string().valid("LOW", "NORMAL", "HIGH");
 const page = Joi.object({
@@ -279,9 +279,9 @@ export function routes(app: App): RouteSpec[] {
       method: "GET", path: "/me/verification", access: ["user"],
       handler: async ({ caller }) => ({ status: 200, body: await journey.myVerification(app, userOf(caller)) }),
     }),
-    define<{ privacy: boolean; biometric: boolean; language: string }>({
+    define<{ privacy: boolean; biometric: boolean; assistant: boolean; language: string }>({
       method: "POST", path: "/me/steps/{stepId}/consents", access: ["user"],
-      body: Joi.object({ privacy: Joi.boolean().required(), biometric: Joi.boolean().required(), language: language.required() }),
+      body: Joi.object({ privacy: Joi.boolean().required(), biometric: Joi.boolean().required(), assistant: Joi.boolean().default(false), language: language.required() }),
       handler: async ({ caller, params, body }) => {
         await journey.welcome(app, userOf(caller), step(params), body, body.language);
         return { status: 204 };
@@ -350,12 +350,12 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
 
-    // ---- The voice call: the user's side
-    define<{ language: string; recording: string | null }>({
+    // ---- The assistant, in a chat or a call: the user's side
+    define<{ language: string; recording: string | null; mode: SessionMode | null }>({
       // Without `recording` nothing is recorded: silence is never consent.
       method: "POST", path: "/me/call", access: ["user"],
-      body: Joi.object({ consent: Joi.boolean().valid(true).required(), language: language.required(), recording: Joi.string().max(64).allow(null).default(null) }),
-      handler: async ({ caller, body }) => ({ status: 201, body: await calls.startCall(app, userOf(caller), body.language, body.recording) }),
+      body: Joi.object({ consent: Joi.boolean().valid(true).required(), language: language.required(), recording: Joi.string().max(64).allow(null).default(null), mode: Joi.string().valid(...SESSION_MODES).allow(null).default(null) }),
+      handler: async ({ caller, body }) => ({ status: 201, body: await calls.startCall(app, userOf(caller), body.language, body.recording, body.mode) }),
     }),
     define({
       method: "POST", path: "/me/call/end", access: ["user"],
@@ -690,7 +690,7 @@ export function routes(app: App): RouteSpec[] {
     define<CallsInput>({
       method: "POST", path: "/admin/settings/calls", access: ["admin"], roles: MAY.settings,
       body: Joi.object({
-        modes: Joi.array().min(1).max(4).unique().items(callMode).required(), hybrid_starts_with_video: Joi.boolean().required(), fallback_to_voice: Joi.boolean().required(),
+        modes: Joi.array().min(1).max(5).unique().items(callMode).required(), hybrid_starts_with_video: Joi.boolean().required(), fallback_to_voice: Joi.boolean().required(),
         weak_network_seconds: Joi.number().integer().min(3).max(60).required(), call_minutes: Joi.number().integer().min(1).max(20).required(), video_minutes: Joi.number().integer().min(1).max(20).required(),
         recording: Joi.object({
           mode: Joi.string().valid("off", "audio", "video").required(), required: Joi.boolean().required(), transcript: Joi.boolean().required(), quality: Joi.string().valid("standard", "low").required(), retention_days: Joi.number().integer().min(1).max(3650).required(),

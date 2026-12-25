@@ -64,6 +64,19 @@ At the prices found in Phase 0 a minute costs about $0.08 to $0.09, so a call wi
 
 A new table `call_settings` and three columns in `calls`. `tenants.call_modes` is copied and then no longer used; it stays until a later migration so that the previous version can still run.
 
+## Changed on 26 December 2026: three kinds of session (DEV-428)
+
+What is said above about `hybrid` and about switching within one call no longer holds.
+
+- **Chat, voice call and video call are sessions of their own**, each with its own screen: messages and a field to write in; a call screen with the state, the time, the microphone and the end; the assistant's picture with the user's own camera beside it.
+- **What the platform asked for starts by itself.** The privacy notice says what the assistant does with the user's words, and its button is the agreement. `hybrid` starts as a voice call, or as a video call where the settings say so.
+- **The user changes with one press** to any kind the platform allows. A change ends the session and starts another; the steps are never touched. The assistant then says one short sentence instead of its whole introduction.
+- **A chat has no sound.** The assistant reads and writes through the language model only; no speech service is used, nothing is recorded, and the ticket for the room allows typed messages and no microphone. Where a platform requires recording, there is no chat.
+- **The user's own camera** is shown to the user in a video call, as in any video call. It goes from the camera to the screen and nowhere else: the ticket for the room still allows the microphone only. It closes while a step takes photos.
+- **A face belongs to a video call.** The "voice only" button is gone: someone who wants no face changes to a voice call. After a failure the face can be shown again.
+- **Thirty sessions a day** for one case instead of ten, because every change and every reload is one.
+- `calls.mode` is new (`chat`, `voice`, `video`). Calls made before are `video` where a face was shown.
+
 ## Before real users
 
 Everything listed for Phase 2 · LiveAvatar's written permission and a data processing agreement · the new sentence about the picture in the consent text checked by a lawyer · native speakers judging lips and voice together · a decision between LiveAvatar and bitHuman.

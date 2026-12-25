@@ -52,16 +52,72 @@ describe("who may call", () => {
   });
   it("offers a call only after the privacy notice, and never for a guided case", async () => {
     const person = await begin("before", "WELCOME");
-    expect((await person.get("/v1/me/verification")).body.call_available).toBe(false);
+    // Already named before the notice is accepted, so that the notice can say what will start.
+    expect((await person.get("/v1/me/verification")).body.call).toEqual({ start: "voice", modes: [{ mode: "voice", recording: null }], ready: false, agreed: false, weak_network_seconds: 8 });
     expect(await start(person)).toMatchObject({ status: 409, body: { error: { code: "CALL_UNAVAILABLE" } } });
     await person.complete({ until: "DEVICE_CHECK" });
-    expect((await person.get("/v1/me/verification")).body.call_available).toBe(true);
+    expect((await person.get("/v1/me/verification")).body.call).toMatchObject({ ready: true, agreed: false });
 
     await platform.requireVerification("guided");
     const quiet = await w.open((await platform.afterLogin("guided"))!);
     await quiet.complete({ until: "DOCUMENT_FRONT" });
-    expect((await quiet.get("/v1/me/verification")).body.call_available).toBe(false);
+    expect((await quiet.get("/v1/me/verification")).body.call).toBeNull();
     expect((await start(quiet)).status).toBe(409);
+  });
+  it("lets the first session start by itself only after the user agreed to it", async () => {
+    await platform.requireVerification("agrees", undefined, "voice");
+    const person = await w.open((await platform.afterLogin("agrees"))!);
+    await person.complete({ until: "DEVICE_CHECK", assistant: true });
+    expect((await person.get("/v1/me/verification")).body.call).toMatchObject({ ready: true, agreed: true });
+    expect((await caseRow("agrees")).consents.filter((c) => c.kind === "VOICE_CALL")).toMatchObject([{ accepted: true, language: "fa-IR" }]);
+    // Someone who went on without the assistant agrees with the press that starts it.
+    const later = await begin("agrees-later");
+    expect((await later.get("/v1/me/verification")).body.call.agreed).toBe(false);
+    expect((await start(later)).status).toBe(201);
+    expect((await later.get("/v1/me/verification")).body.call.agreed).toBe(true);
+    // In a case without an assistant there is nothing to agree to.
+    await platform.requireVerification("agrees-alone");
+    const alone = await w.open((await platform.afterLogin("agrees-alone"))!);
+    await alone.complete({ until: "DEVICE_CHECK", assistant: true });
+    expect((await caseRow("agrees-alone")).consents.map((c) => c.kind).sort()).toEqual(["BIOMETRIC", "PRIVACY"]);
+  });
+  it("has a chat as a session of its own kind, where the platform allows it", async () => {
+    const person = await begin("typing");
+    expect(await person.post("/v1/me/call", { consent: true, language: "en", mode: "chat" })).toMatchObject({ status: 409, body: { error: { code: "CALL_UNAVAILABLE" } } });
+    expect((await person.post("/v1/me/call", { consent: true, language: "en", mode: "fax" })).status).toBe(400);
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "chat", "voice"] });
+    expect((await person.get("/v1/me/verification")).body.call).toMatchObject({ start: "voice", modes: [{ mode: "chat", recording: null }, { mode: "voice", recording: null }] });
+    // The ticket of a chat lets the user write and send no sound.
+    expect(await person.post("/v1/me/call", { consent: true, language: "en", mode: "chat" })).toMatchObject({ status: 201, body: { mode: "chat", token: expect.stringMatching(/^write-/) } });
+    expect((await newest().call("GET", "/v1/officer/call")).body).toMatchObject({ mode: "chat", recorded: false, step: { type: "DOCUMENT_FRONT" } });
+    expect((await person.post("/v1/me/call/video", { on: true })).status).toBe(409);
+    // What is written goes to a language service. That is another consent than the one for speech.
+    expect((await caseRow("typing")).consents.filter((c) => ["CHAT", "VOICE_CALL"].includes(c.kind)).map((c) => c.kind)).toEqual(["CHAT"]);
+
+    await platform.requireVerification("typing-first", undefined, "chat");
+    const first = await w.open((await platform.afterLogin("typing-first"))!);
+    await first.complete({ until: "DOCUMENT_FRONT", assistant: true });
+    expect((await first.get("/v1/me/verification")).body.call).toMatchObject({ start: "chat", agreed: true });
+    expect(await start(first)).toMatchObject({ status: 201, body: { mode: "chat" } });
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "voice"] });
+    expect((await first.get("/v1/me/verification")).body.call).toBeNull();
+  });
+  it("makes a new session of every change of mode, and tells the officer that the user was already there", async () => {
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "chat", "voice"] });
+    const person = await begin("changes");
+    const told = (): { resumed: boolean } => JSON.parse([...w.rooms.briefs.values()].at(-1)!) as { resumed: boolean };
+    expect(await start(person)).toMatchObject({ status: 201, body: { mode: "voice" } });
+    expect(told().resumed).toBe(false);
+    const [voice, rooms] = [newest(), w.rooms.briefs.size];
+    expect((await person.post("/v1/me/call", { consent: true, language: "fa-IR", mode: "chat" })).status).toBe(201);
+    expect(told().resumed).toBe(true);
+    expect((await voice.call("GET", "/v1/officer/call")).status).toBe(401);
+    expect((await caseRow("changes")).calls).toMatchObject([{ mode: "voice", status: "ENDED", endReason: "REPLACED" }, { mode: "chat", status: "STARTING" }]);
+    // The room of the first one is closed, so there is one as before.
+    expect(w.rooms.briefs.size).toBe(rooms);
+    expect((await person.step()).type).toBe("DOCUMENT_FRONT");
+    await person.post("/v1/me/call/end");
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "voice"] });
   });
   it("needs consent for the call, and records it", async () => {
     const person = await begin("consent");
@@ -69,9 +125,9 @@ describe("who may call", () => {
     expect((await start(person)).status).toBe(201);
     expect((await caseRow("consent")).consents.filter((c) => c.kind === "VOICE_CALL")).toHaveLength(1);
   });
-  it("stops after ten calls in a day, and the steps go on", async () => {
+  it("stops after thirty calls in a day, and the steps go on", async () => {
     const person = await begin("many");
-    for (let i = 0; i < 10; i++) expect((await start(person)).status).toBe(201);
+    for (let i = 0; i < 30; i++) expect((await start(person)).status).toBe(201);
     expect(await start(person)).toMatchObject({ status: 409, body: { error: { code: "CALL_LIMIT" } } });
     expect((await person.step()).type).toBe("DOCUMENT_FRONT");
   });
@@ -181,7 +237,7 @@ describe("how a call ends", () => {
     await person.complete();
     expect((await officer.call("GET", "/v1/officer/call")).body).toMatchObject({ open: false, step: null, steps_left: 0 });
     expect((await officer.call("POST", "/v1/officer/call/left", { reason: "CASE_FINISHED" })).status).toBe(204);
-    expect((await person.get("/v1/me/verification")).body.call_available).toBe(false);
+    expect((await person.get("/v1/me/verification")).body.call).toBeNull();
   });
   it("goes on at the same step after it was cut off", async () => {
     const person = await begin("dropped");
@@ -244,7 +300,7 @@ describe("how a call ends", () => {
   it("ends the offer at once when the operator switches calls off", async () => {
     const person = await begin("off");
     await setCallSettings(w.app, "alpha", { modes: ["guided"] });
-    expect((await person.get("/v1/me/verification")).body.call_available).toBe(false);
+    expect((await person.get("/v1/me/verification")).body.call).toBeNull();
     expect((await start(person)).status).toBe(409);
     await setCallSettings(w.app, "alpha", { modes: ["guided", "voice"] });
   });

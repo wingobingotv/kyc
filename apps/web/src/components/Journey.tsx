@@ -4,7 +4,7 @@ import { asFailure, useApi, type ApiFailure } from "@kyc/ui/api";
 import { Button, buttonClass } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
 import type { StepProps, Verification } from "@/types";
-import { CallBar } from "./CallBar";
+import { Assistant } from "./Assistant";
 import { DeclarationStep } from "./DeclarationStep";
 import { DetailsStep } from "./DetailsStep";
 import { DeviceStep } from "./DeviceStep";
@@ -73,7 +73,7 @@ export function Journey(): ReactNode {
   if (step && Step) {
     return (
       <Frame platform={platform.name} progress={{ done: view.steps.filter((s) => s.done).length, total: view.steps.length }} side={<StepList view={view} current={step.id} />}>
-        <CallBar call={call} offered={view.call_available} video={view.call_video} recording={view.call_recording} camera={FILMING.includes(Step)} />
+        <Assistant call={call} offer={view.call} caseId={view.case_id} filming={FILMING.includes(Step)} />
         <Step key={step.id} view={view} step={step} next={refresh} call={call} />
         <Help platform={platform} />
       </Frame>
@@ -92,7 +92,7 @@ export function Journey(): ReactNode {
   return (
     <Screen platform={platform.name} mark="wait" title={t("sent.title")} text={t("sent.text", names)} actions={<>{back(true)}<Help platform={platform} /></>}>
       {/* The officer still says goodbye after the last step. */}
-      {call.phase === "off" ? null : <CallBar call={call} offered={false} video={view.call_video} recording={null} camera={false} />}
+      {call.phase === "off" ? null : <Assistant call={call} offer={null} caseId={view.case_id} filming={false} />}
       <dl className="rounded-xl bg-raise px-4 py-3">
         <dt className="text-sm text-soft">{t("sent.reference")}</dt>
         <dd className="font-mono text-sm break-all"><bdi dir="ltr">{view.case_id}</bdi></dd>

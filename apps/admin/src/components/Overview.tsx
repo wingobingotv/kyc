@@ -18,7 +18,7 @@ export interface Numbers {
   submitted: number;
   median_seconds_to_submit: number | null;
   median_seconds_to_decide: number | null;
-  calls: { voice: number; video: number; seconds: number; face_seconds: number; failed: number };
+  calls: { chat: number; voice: number; video: number; seconds: number; face_seconds: number; failed: number };
   recordings: { complete: number; partial: number; failed: number };
 }
 
@@ -74,7 +74,7 @@ export function Overview({ filter }: { filter: CaseFilter }): ReactNode {
           ])}
           {group(t("overview.status"), STATUSES.map((s) => figure(code("status", s), number(data.by_status[s] ?? 0), { href: `/?${search({ status: s })}` })))}
           {group(t("overview.calls"), [
-            figure(code("mode", "voice"), number(data.calls.voice)), figure(code("mode", "video"), number(data.calls.video)),
+            figure(code("mode", "chat"), number(data.calls.chat)), figure(code("mode", "voice"), number(data.calls.voice)), figure(code("mode", "video"), number(data.calls.video)),
             figure(t("overview.callTime"), duration(data.calls.seconds || null)), figure(t("overview.faceTime"), duration(data.calls.face_seconds || null)),
             figure(t("overview.callsFailed"), number(data.calls.failed), { warn: data.calls.failed > 0 }),
             figure(t("overview.recordingsFailed"), number(data.recordings.failed + data.recordings.partial), { warn: data.recordings.failed + data.recordings.partial > 0, detail: t("overview.of", { n: number(data.recordings.failed + data.recordings.partial), all: number(data.recordings.complete + data.recordings.failed + data.recordings.partial) }) }),

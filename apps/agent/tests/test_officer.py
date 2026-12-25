@@ -8,14 +8,15 @@ from typing import Any
 
 import httpx2 as httpx
 import pytest
-from livekit.agents import AgentSession, llm, metrics
+from livekit.agents import AgentSession, llm, metrics, room_io
 from livekit.plugins import azure, elevenlabs
 
 from kyc_officer import officer as module
 from kyc_officer import transcript as transcript_module
 from kyc_officer import trial
 from kyc_officer.api import Choice, OfficerApi, Persona, Setup
-from kyc_officer.officer import Officer
+from kyc_officer.officer import Officer, listening, typed
+from kyc_officer.prompt import instructions
 from kyc_officer.providers import VOICES, _chosen, ears, mind, settings, voice
 from kyc_officer.text import LINES, for_voice, without_numbers
 from kyc_officer.transcript import Transcript, line
@@ -33,7 +34,7 @@ class Kyc:
         self.ends_at = datetime.now(UTC) + timedelta(minutes=20)
         self.over = False
         self.face: dict[str, Any] | None = None
-        self.face_first = False
+        self.mode = "voice"
         self.face_ended: list[dict[str, Any]] = []
         self.down = False
         self.used: list[dict[str, str]] = []
@@ -49,7 +50,7 @@ class Kyc:
         if self.over or request.headers["authorization"] != "Bearer secret":
             return httpx.Response(401, json={"error": {"code": "SESSION_EXPIRED"}})
         if request.url.path == "/v1/officer/call":
-            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "face_first": self.face_first, "declaration": self.declaration, "recorded": self.recorded, "transcript": self.recorded})
+            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "mode": self.mode, "declaration": self.declaration, "recorded": self.recorded, "transcript": self.recorded})
         if request.url.path == "/v1/officer/face":
             return httpx.Response(200, json={"number": 1, "room": "call_1_face_1", "url": "wss://rtc.test", "officer_token": "officer-ticket", "provider_token": "provider-ticket"})
         if request.url.path == "/v1/officer/setup":
@@ -267,6 +268,70 @@ async def test_it_stops_when_the_api_has_ended_the_call_or_is_gone() -> None:
         assert await officer.attend(session) == "PROVIDER_FAILURE"
 
 
+# ---- A chat, and a change of mode
+
+
+async def test_a_chat_is_written_and_says_nothing_of_a_call() -> None:
+    kyc = Kyc()
+    kyc.mode = "chat"
+    model = Model("سلام", ("end_call", {}))
+    async with call(kyc, model) as (officer, session):
+        attending = asyncio.create_task(officer.attend(session))
+        await until(lambda: len(said(session)) == 2)
+        assert said(session)[0] == LINES["fa"].chat_opening.format(me="من دستیار هوش مصنوعی WingoBingo هستم، نه یه آدم واقعی")
+        assert "in a written chat" in model.shown[0] and "voice call" not in model.shown[0]
+        await session.run(user_input="ممنون، خداحافظ")
+        assert await attending == "OFFICER"
+        assert said(session)[-1] == LINES["fa"].chat_goodbye
+        assert officer.line("time_up") == LINES["fa"].chat_time_up and officer.line("finished") == LINES["fa"].finished.format(platform="WingoBingo")
+    for language in LINES:
+        spoken, typed_ = instructions(language, "WingoBingo"), instructions(language, "WingoBingo", chat=True)
+        assert "on a voice call" in spoken and "written chat" not in spoken and "in a written chat" in typed_ and "voice call" not in typed_
+        # How each language sounds is the same in both: a chat is written the way the officer talks.
+        if language == "en":
+            assert all(word not in typed_ for word in ("spoken", "out loud", "the call", "this call", "speak"))
+        # The rules are the same ones: only the words for speaking and writing differ.
+        assert spoken.count("\n- ") == typed_.count("\n- ") and spoken.count("\n# ") == typed_.count("\n# ")
+
+
+def test_a_chat_has_no_sound_and_a_call_takes_no_typing() -> None:
+    chat, spoken = listening(True), listening(False)
+    assert (chat.audio_input, chat.audio_output, chat.video_input) == (False, False, False) and isinstance(chat.text_input, room_io.TextInputOptions)
+    assert spoken.text_input is False and spoken.video_input is False
+    assert not chat.close_on_disconnect and not spoken.close_on_disconnect
+
+
+async def test_typed_messages_are_answered_in_order_and_not_without_end() -> None:
+    kyc = Kyc()
+    kyc.mode = "chat"
+    model = Model()
+    clock = [100.0]
+    async with call(kyc, model) as (_, session):
+        take = typed(lambda: clock[0])
+        for text in ["  ", "کدوم مدرک؟", "x" * 5000]:
+            take(session, room_io.TextInputEvent(text=text))
+        await until(lambda: len(model.shown) == 2)
+        assert "کدوم مدرک؟" in model.shown[0] and "x" * 1000 in model.shown[1] and "x" * 1001 not in model.shown[1]
+        for _ in range(20):
+            take(session, room_io.TextInputEvent(text="و بعد؟"))
+        await until(lambda: len(model.shown) == 12)
+        await asyncio.sleep(0.05)
+        assert len(model.shown) == 12
+        clock[0] += 61
+        take(session, room_io.TextInputEvent(text="و بعد؟"))
+        await until(lambda: len(model.shown) == 13)
+
+
+async def test_after_a_change_of_mode_it_does_not_introduce_itself_at_length_again() -> None:
+    kyc = Kyc()
+    async with kyc.api() as api:
+        assert Officer(api, await api.situation(), resumed=True).line("opening") == LINES["fa"].again.format(platform="WingoBingo")
+        assert Officer(api, await api.situation()).line("opening") != LINES["fa"].again.format(platform="WingoBingo")
+        # What the recording has to begin with is said again.
+        kyc.recorded = True
+        assert LINES["fa"].recorded in Officer(api, await api.situation(), resumed=True).line("opening")
+
+
 # ---- A recorded call
 
 
@@ -335,6 +400,8 @@ def test_every_language_is_complete() -> None:
     for lines in LINES.values():
         assert lines.recorded != lines.not_recorded and "{recording}" in lines.opening
         assert "{me}" in lines.opening and "{platform}" in lines.finished and "{name}" in lines.named
+        assert "{me}" in lines.chat_opening and "{recording}" not in lines.chat_opening and "{platform}" in lines.again
+        assert "{" not in lines.chat_time_up + lines.chat_goodbye
         assert all("{platform}" in me for me in (lines.me, lines.named))
     for words in (["هوش مصنوعی", "نه یه آدم واقعی"], ["المساعد الذكي", "ولست شخصاً حقيقياً"], ["AI assistant", "not a real person"], ["assistant IA", "pas une vraie personne"]):
         assert sum(all(w in lines.me and w in lines.named for w in words) for lines in LINES.values()) == 1

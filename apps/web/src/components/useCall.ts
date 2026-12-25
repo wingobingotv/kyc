@@ -2,26 +2,52 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LocalAudioTrack, RemoteTrack, Room, RoomEvent } from "livekit-client";
 import { asFailure, useApi } from "@kyc/ui/api";
-import type { VideoOffer } from "@/types";
+import type { SessionMode } from "@/types";
 
 /** The officer is started when the room is made. If it has not come by then, it will not. */
 const OFFICER_JOINS_WITHIN = 15_000;
 /** The recorder starts with the call, or again after a failure. After this the user is told that there is none. */
 const RECORDER_JOINS_WITHIN = 10_000;
+/** Of a typed message. The officer reads no more than twice this. */
+export const MESSAGE_LENGTH = 500;
 
-/** Why there is no call now. Each has a text, `call.<reason>`. */
+/** Why there is no session now, or why the one that was asked for did not come. Each has a text, `call.<reason>`. */
 export type CallNote = "ended" | "failed" | "blocked" | "limit" | "changed";
-/** Why the officer has no face now, although it could have one. Each has a text, `video.<reason>`. */
+/** Why the officer has no face now, although this is a video call. Each has a text, `video.<reason>`. */
 export type VideoNote = "gone" | "network" | "limit";
+export interface Message {
+  id: number;
+  mine: boolean;
+  text: string;
+}
+/** What a session begins with. */
+export interface Start {
+  language: string;
+  /** The terms of the recording that the user has agreed to, or null. */
+  agreed: string | null;
+  /** How long the connection may be weak before the face gives way. */
+  weakSeconds: number;
+}
 export interface Call {
   phase: "off" | "connecting" | "live";
+  /** The session that is open or being opened. */
+  mode: SessionMode | null;
+  /** Asked for while another session runs, and not open yet. */
+  pending: SessionMode | null;
   note: CallNote | null;
   /** What the officer is doing, from its own room attribute. */
   officer: "listening" | "thinking" | "speaking";
+  /** What the officer is saying, in a call. */
   caption: string;
+  /** What was written, in a chat. */
+  messages: Message[];
+  /** When the officer came, for the clock. */
+  since: number | null;
   muted: boolean;
   /** The browser wants a press before it plays sound. */
   silent: boolean;
+  /** The user is being filmed: no sound either way, and no call can begin. */
+  quiet: boolean;
   /** `good` until the media server says otherwise. */
   connection: "good" | "weak" | "lost";
   video: "off" | "starting" | "on";
@@ -30,11 +56,12 @@ export interface Call {
   videoNote: VideoNote | null;
   /** `on` only while a recorder is really in one of the rooms: the media server says so, not our own plan. */
   recording: "none" | "waiting" | "on" | "missing";
-  /** `agreed`: the terms of the recording that the user has agreed to, or null. */
-  start: (language: string, offer: VideoOffer | null, agreed: string | null) => void;
-  /** Gives the officer a face, or takes it away. The call goes on either way. */
+  /** Opens a session of this kind. One that is open gives way to it: each kind is a session of its own. */
+  start: (mode: SessionMode, how: Start) => void;
+  /** In a chat. */
+  send: (text: string) => void;
+  /** Brings the officer's picture back after it was lost. */
   show: () => void;
-  hide: () => void;
   mute: () => void;
   unsilence: () => void;
   end: () => void;
@@ -43,57 +70,83 @@ export interface Call {
   /** A second line from the open microphone, or null. Some phones give a page only one microphone. */
   borrow: () => MediaStreamTrack | null;
 }
-type State = Omit<Call, "start" | "show" | "hide" | "mute" | "unsilence" | "end" | "hush" | "borrow">;
+type State = Omit<Call, "start" | "send" | "show" | "mute" | "unsilence" | "end" | "hush" | "borrow">;
 /** The face has a room of its own, because its maker must not hear the user. */
 interface Face {
   room?: Room;
   picture?: RemoteTrack;
 }
-interface Running {
+interface Running extends Start {
+  mode: SessionMode;
   room?: Room;
   microphone?: LocalAudioTrack;
-  offer: VideoOffer | null;
   face?: Face;
   /** Of the call's room and of the face's. */
   quality: Map<Room, State["connection"]>;
   weak?: ReturnType<typeof setTimeout>;
-  agreed: string | null;
+  late?: ReturnType<typeof setTimeout>;
   unrecorded?: ReturnType<typeof setTimeout>;
   /** What the officer's voice comes out of. */
   sounds: Set<HTMLMediaElement>;
+  /** The session this one takes the place of. It stays until the server has made the new one, so the server knows that the user only changed. */
+  before?: Running | undefined;
 }
-const QUIET: State = { phase: "off", note: null, officer: "listening", caption: "", muted: false, silent: false, connection: "good", video: "off", picture: null, videoNote: null, recording: "none" };
+const QUIET: State = {
+  phase: "off", mode: null, pending: null, note: null, officer: "listening", caption: "", messages: [], since: null, muted: false, silent: false, quiet: false,
+  connection: "good", video: "off", picture: null, videoNote: null, recording: "none",
+};
 const NO_FACE = { video: "off", picture: null } as const;
 
+function shut(call: Running | undefined): void {
+  if (!call) return;
+  clearTimeout(call.weak);
+  clearTimeout(call.late);
+  clearTimeout(call.unrecorded);
+  call.microphone?.stop();
+  for (const sound of call.sounds) sound.remove();
+  void call.room?.disconnect();
+  void call.face?.room?.disconnect();
+  shut(call.before);
+  call.before = undefined;
+}
+
 /**
- * One call beside the steps, by voice or with the officer's face. It never touches them: when it fails or ends, the screen stays as it is.
+ * The assistant beside the steps: a chat, a voice call or a video call. It never touches the steps: when it fails or ends, the screen stays as it is.
  * It is held by the page and not by a step, so it goes on while the steps change.
  */
 export function useCall(): Call {
   const api = useApi();
   const [state, setState] = useState<State>(QUIET);
-  // The call that counts. Everything an older one still reports is ignored.
+  // The session that counts. Everything an older one still reports is ignored.
   const current = useRef<Running | null>(null);
+  // Asked for, and still waiting for the microphone. The session that counts goes on until then.
+  const next = useRef<Running | null>(null);
+  // The server must have heard of an end before it hears of a new start, or it would end the new one.
+  const ending = useRef<Promise<unknown>>(Promise.resolve());
   const hushed = useRef(false);
   const wasMuted = useRef(false);
+  const count = useRef(0);
   const play = useCallback((call: Running, track: RemoteTrack) => {
     const sound = track.attach();
     sound.muted = hushed.current;
     call.sounds.add(sound);
     document.body.append(sound);
   }, []);
+  const hangUp = useCallback(() => {
+    ending.current = api.post("/me/call/end").catch(() => undefined);
+  }, [api]);
 
   const close = useCallback((note: CallNote | null) => {
-    const call = current.current;
+    shut(current.current ?? undefined);
     current.current = null;
-    clearTimeout(call?.weak);
-    clearTimeout(call?.unrecorded);
-    call?.microphone?.stop();
-    void call?.room?.disconnect();
-    void call?.face?.room?.disconnect();
-    setState({ ...QUIET, note });
+    const coming = next.current;
+    setState((s) => (coming ? { ...QUIET, quiet: s.quiet, phase: "connecting", mode: coming.mode } : { ...QUIET, quiet: s.quiet, note }));
   }, []);
-  useEffect(() => () => close(null), [close]);
+  useEffect(() => () => {
+    next.current = null;
+    shut(current.current ?? undefined);
+    current.current = null;
+  }, []);
 
   const look = useCallback((call: Running) => {
     if (current.current !== call) return;
@@ -116,11 +169,6 @@ export function useCall(): Call {
     if (current.current === call) setState((s) => ({ ...s, ...NO_FACE, videoNote }));
     look(call);
   }, [look]);
-  const takeAway = useCallback((call: Running, reason: "USER" | "NETWORK") => {
-    if (!call.face) return;
-    drop(call, reason === "NETWORK" ? "network" : null);
-    void api.post("/me/call/video", { on: false, reason }).catch(() => undefined);
-  }, [api, drop]);
 
   /** How good the connection is. A face that stutters for long gives way to the voice, which needs far less. */
   const watch = useCallback((call: Running, room: Room, events: typeof RoomEvent) => {
@@ -133,7 +181,14 @@ export function useCall(): Call {
       if (connection === "good" || !call.face) {
         clearTimeout(call.weak);
         call.weak = undefined;
-      } else call.weak ??= setTimeout(() => { call.weak = undefined; takeAway(call, "NETWORK"); }, (call.offer?.weak_network_seconds ?? 0) * 1000);
+      } else {
+        call.weak ??= setTimeout(() => {
+          call.weak = undefined;
+          if (!call.face) return;
+          drop(call, "network");
+          void api.post("/me/call/video", { on: false, reason: "NETWORK" }).catch(() => undefined);
+        }, call.weakSeconds * 1000);
+      }
     };
     room
       .on(events.ConnectionQualityChanged, (quality, who) => { if (who.isLocal) rate(quality === "poor" ? "weak" : quality === "lost" ? "lost" : "good"); })
@@ -143,10 +198,10 @@ export function useCall(): Call {
       .on(events.AudioPlaybackStatusChanged, () => {
         if (current.current === call) setState((s) => ({ ...s, silent: [call.room, call.face?.room].some((r) => r && !r.canPlaybackAudio) }));
       });
-  }, [look, takeAway]);
+  }, [api, drop, look]);
 
   const giveFace = useCallback((call: Running) => {
-    if (call.face || !call.offer) return;
+    if (call.face || call.mode !== "video") return;
     const face: Face = {};
     call.face = face;
     const wanted = (): boolean => current.current === call && call.face === face;
@@ -156,7 +211,7 @@ export function useCall(): Call {
       if (!wanted()) return;
       const ticket = await api.post<{ url: string; token: string }>("/me/call/video", { on: true });
       // Taken away meanwhile. The server may have heard that first, so it hears it again.
-      if (!wanted()) return void (current.current === call && !call.face && api.post("/me/call/video", { on: false, reason: call.offer?.optional ? "USER" : "NETWORK" }).catch(() => undefined));
+      if (!wanted()) return void (current.current === call && !call.face && api.post("/me/call/video", { on: false, reason: "NETWORK" }).catch(() => undefined));
       const room = new Room();
       face.room = room;
       const reveal = (): void => { if (wanted() && face.picture) setState((s) => ({ ...s, video: "on", picture: face.picture! })); };
@@ -183,42 +238,80 @@ export function useCall(): Call {
     });
   }, [api, drop, look, play, watch]);
 
-  const start = useCallback((language: string, offer: VideoOffer | null, agreed: string | null) => {
-    if (current.current || hushed.current) return;
-    const call: Running = { offer, agreed, quality: new Map(), sounds: new Set() };
-    current.current = call;
+  const start = useCallback((mode: SessionMode, how: Start) => {
+    // The officer's voice must not get into the film. A chat makes no sound.
+    if (mode !== "chat" && hushed.current) return;
+    if ((next.current ?? current.current)?.mode === mode) return;
+    const call: Running = { ...how, mode, quality: new Map(), sounds: new Set() };
+    next.current = call;
+    const waiting = (): boolean => next.current === call;
     const alive = (): boolean => current.current === call;
     const change = (part: Partial<State>): void => { if (alive()) setState((s) => ({ ...s, ...part })); };
-    setState({ ...QUIET, phase: "connecting" });
+    /** From here on this is the session that counts. The one before it stays connected until the server has made this one. */
+    const takeOver = (): void => {
+      call.before = current.current ?? undefined;
+      // Its rooms report nothing any more, so their timers would only say something false.
+      clearTimeout(call.before?.late);
+      next.current = null;
+      current.current = call;
+      setState((s) => ({ ...QUIET, quiet: s.quiet, phase: "connecting", mode }));
+    };
+    setState((s) => (current.current ? { ...s, pending: mode, note: null } : { ...QUIET, quiet: s.quiet, phase: "connecting", mode }));
 
     void (async () => {
       const { createLocalAudioTrack, Room, RoomEvent, Track } = await import("livekit-client");
-      // The microphone first: a refusal must not use up one of the day's calls.
-      let microphone: LocalAudioTrack;
-      try {
-        microphone = await createLocalAudioTrack({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
-      } catch {
-        if (alive()) close("blocked");
-        return;
+      if (!waiting()) return;
+      if (mode === "chat") takeOver();
+      else {
+        const open = (): Promise<LocalAudioTrack> => createLocalAudioTrack({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
+        const held = current.current?.microphone;
+        // Some phones give a page only one microphone, so the one in use is given back first. It was allowed, so it will be again.
+        if (held) {
+          held.stop();
+          current.current!.microphone = undefined;
+          takeOver();
+        }
+        let microphone: LocalAudioTrack;
+        try {
+          // The microphone first: a refusal must not use up one of the day's sessions, and it leaves a running chat as it is.
+          microphone = await open();
+        } catch {
+          if (held ? alive() : waiting()) {
+            next.current = null;
+            if (held || !current.current) close("blocked");
+            else setState((s) => ({ ...s, pending: null, note: "blocked" }));
+          }
+          return;
+        }
+        if (held ? !alive() : !waiting()) return microphone.stop();
+        if (!held) takeOver();
+        call.microphone = microphone;
+        if (hushed.current) void microphone.mute();
       }
-      if (!alive()) return microphone.stop();
-      call.microphone = microphone;
 
-      const ticket = await api.post<{ url: string; token: string }>("/me/call", { consent: true, language, recording: agreed });
-      if (!alive()) return void api.post("/me/call/end").catch(() => undefined);
+      await ending.current;
+      if (!alive()) return;
+      const ticket = await api.post<{ url: string; token: string }>("/me/call", { consent: true, language: how.language, recording: how.agreed, mode });
+      shut(call.before);
+      call.before = undefined;
+      // Ended meanwhile: the server made the session only after it heard of the end.
+      if (!alive()) return void (current.current === null && next.current === null && hangUp());
       const room = new Room();
       call.room = room;
-      const late = setTimeout(() => {
+      const arrived = (): void => {
+        if (alive()) setState((s) => (s.phase === "live" ? s : { ...s, phase: "live", since: Date.now() }));
+      };
+      call.late = setTimeout(() => {
         if (!alive() || room.remoteParticipants.size) return;
         close("failed");
-        void api.post("/me/call/end").catch(() => undefined);
+        hangUp();
       }, OFFICER_JOINS_WITHIN);
 
       watch(call, room, RoomEvent);
       room
-        .on(RoomEvent.TrackSubscribed, (track) => { if (track.kind === Track.Kind.Audio) play(call, track); })
+        .on(RoomEvent.TrackSubscribed, (track) => { if (alive() && track.kind === Track.Kind.Audio) play(call, track); })
         .on(RoomEvent.TrackUnsubscribed, (track) => { for (const element of track.detach()) element.remove(); })
-        .on(RoomEvent.ParticipantConnected, () => change({ phase: "live" }))
+        .on(RoomEvent.ParticipantConnected, arrived)
         .on(RoomEvent.ParticipantAttributesChanged, (changed) => {
           const now = changed["lk.agent.state"];
           if (now !== "listening" && now !== "thinking" && now !== "speaking") return;
@@ -228,29 +321,49 @@ export function useCall(): Call {
         })
         // The officer left, or the room was closed. Which of the two makes no difference to the user.
         .on(RoomEvent.ParticipantDisconnected, () => { if (alive()) close("ended"); })
-        .on(RoomEvent.Disconnected, () => {
-          clearTimeout(late);
-          if (alive()) close("ended");
-        });
+        .on(RoomEvent.Disconnected, () => { if (alive()) close("ended"); });
       room.registerTextStreamHandler("lk.transcription", (reader, from) => {
         if (from.identity === room.localParticipant.identity) return;
         void (async () => {
           let text = "";
-          for await (const piece of reader) change({ caption: (text += piece) });
+          if (mode !== "chat") {
+            for await (const piece of reader) change({ caption: (text += piece) });
+            return;
+          }
+          // Each answer is a message of its own, and grows as it is written.
+          const id = ++count.current;
+          for await (const piece of reader) {
+            text += piece;
+            const now = text;
+            if (now.trim() && alive()) setState((s) => ({ ...s, messages: s.messages.some((m) => m.id === id) ? s.messages.map((m) => (m.id === id ? { ...m, text: now } : m)) : [...s.messages, { id, mine: false, text: now }] }));
+          }
         })().catch(() => undefined);
       });
       await room.connect(ticket.url, ticket.token);
-      await room.localParticipant.publishTrack(microphone);
-      if (room.remoteParticipants.size) change({ phase: "live" });
+      if (!alive()) return;
+      if (call.microphone) await room.localParticipant.publishTrack(call.microphone);
+      if (room.remoteParticipants.size) arrived();
       look(call);
-      if (alive() && offer?.from_start) giveFace(call);
+      if (alive()) giveFace(call);
     })().catch((err: unknown) => {
-      if (alive()) close(({ CALL_LIMIT: "limit", RECORDING_CHANGED: "changed", RECORDING_REQUIRED: "changed" } as const)[asFailure(err).code] ?? "failed");
+      if (waiting()) {
+        next.current = null;
+        // The session that runs has nothing to do with it.
+        if (current.current) return setState((s) => ({ ...s, pending: null, note: "failed" }));
+      } else if (!alive()) return;
+      close(({ CALL_LIMIT: "limit", RECORDING_CHANGED: "changed", RECORDING_REQUIRED: "changed" } as const)[asFailure(err).code] ?? "failed");
     });
-  }, [api, close, giveFace, look, play, watch]);
+  }, [api, close, giveFace, hangUp, look, play, watch]);
 
+  const send = useCallback((written: string) => {
+    const call = current.current;
+    const text = written.trim().slice(0, MESSAGE_LENGTH);
+    if (!text || call?.mode !== "chat" || !call.room?.remoteParticipants.size) return;
+    const id = ++count.current;
+    setState((s) => ({ ...s, messages: [...s.messages, { id, mine: true, text }] }));
+    void call.room.localParticipant.sendText(text, { topic: "lk.chat" }).catch(() => undefined);
+  }, []);
   const show = useCallback(() => { if (current.current?.room) giveFace(current.current); }, [giveFace]);
-  const hide = useCallback(() => { if (current.current) takeAway(current.current, "USER"); }, [takeAway]);
   const mute = useCallback(() => {
     const microphone = current.current?.microphone;
     if (!microphone || hushed.current) return;
@@ -260,6 +373,7 @@ export function useCall(): Call {
   const hush = useCallback((quiet: boolean) => {
     if (hushed.current === quiet) return;
     hushed.current = quiet;
+    setState((s) => ({ ...s, quiet }));
     const call = current.current;
     // Not by volume: phones by Apple do not let a page change that.
     call?.sounds.forEach((sound) => { sound.muted = quiet; });
@@ -275,9 +389,10 @@ export function useCall(): Call {
   }, []);
   const unsilence = useCallback(() => { for (const room of [current.current?.room, current.current?.face?.room]) void room?.startAudio(); }, []);
   const end = useCallback(() => {
+    next.current = null;
     close("ended");
-    void api.post("/me/call/end").catch(() => undefined);
-  }, [api, close]);
+    hangUp();
+  }, [close, hangUp]);
 
-  return { ...state, start, show, hide, mute, unsilence, hush, borrow, end };
+  return { ...state, start, send, show, mute, unsilence, hush, borrow, end };
 }

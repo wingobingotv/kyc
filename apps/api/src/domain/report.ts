@@ -20,7 +20,7 @@ export interface CaseFacts {
   events: { ref: Ref; type: string; at: string }[];
   results: { ref: Ref; evidence: Ref[]; step: string; subject: string | null; verdict: string; score: number | null; engine: string; version: string | null; codes: string[] }[];
   declaration: { ref: Ref; evidence: Ref | null; seconds: number | null; checked: boolean; code: boolean | null; name: boolean | null; sentence: boolean | null } | null;
-  calls: { ref: Ref; mode: "voice" | "video"; started: boolean; seconds: number | null; end: string | null }[];
+  calls: { ref: Ref; mode: "chat" | "voice" | "video"; started: boolean; seconds: number | null; end: string | null }[];
   recordings: { ref: Ref; status: string; mode: string; seconds: number; tracks: number; lines: number; gone: boolean }[];
   help: { ref: Ref; kind: string; answered: boolean }[];
 }

@@ -24,7 +24,7 @@ const escalated: HandlingState = { assigned_to: null, escalated: { at: "2026-12-
 const options = { reviewers: [{ id: "adm_1", name: "Ada", role: "REVIEWER" }, { id: "adm_2", name: "Bo", role: "SENIOR_REVIEWER" }], workflows: [], reasons: ["MANUAL_REVIEW"], countries: ["IR"] };
 const numbers: Numbers = {
   total: 8, by_status: { UNDER_REVIEW: 2 }, active_sessions: 1, escalated: 1, help_waiting: 0, submitted: 6, median_seconds_to_submit: 5400, median_seconds_to_decide: null,
-  calls: { voice: 1, video: 2, seconds: 600, face_seconds: 300, failed: 0 }, recordings: { complete: 3, partial: 0, failed: 1 },
+  calls: { chat: 4, voice: 1, video: 2, seconds: 600, face_seconds: 300, failed: 0 }, recordings: { complete: 3, partial: 0, failed: 1 },
 };
 
 const settle = (): Promise<void> => act(async () => { await new Promise((done) => setTimeout(done)); });

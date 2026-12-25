@@ -39,7 +39,7 @@ export function CaseFilters({ value, onChange, status }: { value: CaseFilter; on
           {list("reason", t("case.reason"), (data?.reasons ?? []).map((r) => [r, code("reason", r)]))}
           {list("country", t("filter.country"), (data?.countries ?? []).map((c) => [c, c]))}
           {list("workflow", t("case.workflow"), (data?.workflows ?? []).map((w) => [w, code("workflow", w)]))}
-          {list("call_mode", t("request.mode"), ["guided", "voice", "video", "hybrid"].map((m) => [m, code("mode", m)]))}
+          {list("call_mode", t("request.mode"), ["guided", "chat", "voice", "video", "hybrid"].map((m) => [m, code("mode", m)]))}
           {list("escalated", t("case.escalated"), [["true", t("yes")], ["false", t("no")]])}
         </div>
         {more ? <Button kind="plain" small className="mt-3" onClick={() => onChange({ status: value.status, help: value.help })}>{t("filter.clear")}</Button> : null}

@@ -55,7 +55,7 @@ export class Platform {
     return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
   }
 
-  async requireVerification(userId: string, email?: string, callMode: "guided" | "voice" | "video" | "hybrid" = "guided"): Promise<CaseState> {
+  async requireVerification(userId: string, email?: string, callMode: "guided" | "chat" | "voice" | "video" | "hybrid" = "guided"): Promise<CaseState> {
     const { status, body } = await this.call<{ case_id: string; status: string; case_version: number }>("POST", "/v1/verification-cases", {
       external_user_id: userId, reason_code: "CUMULATIVE_THRESHOLD", workflow_id: "standard_identity_verification", language: "fa-IR", call_mode: callMode,
       ...(email ? { contact: { email } } : {}),

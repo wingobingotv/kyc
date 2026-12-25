@@ -12,7 +12,8 @@ export interface CallRooms {
   readonly publicUrl: string;
   /** Opens the room and asks an officer to join. `brief` reaches only the officer. */
   open(room: string, brief: string): Promise<void>;
-  userToken(room: string): Promise<string>;
+  /** `typed`: a chat. The user may write into the room and send no sound. In a call it is the other way round. */
+  userToken(room: string, typed: boolean): Promise<string>;
   close(room: string): Promise<void>;
   /**
    * The officer's face has a room of its own. The media server passes captions and other messages to everyone
@@ -96,10 +97,10 @@ export function liveKitRooms(settings: LiveKitSettings): CallRooms {
       await rooms.createRoom({ name: room, maxParticipants: 2, ...EMPTY });
       await dispatch.createDispatch(room, OFFICER, { metadata: brief });
     },
-    userToken: (room) => {
+    userToken: (room, typed) => {
       const token = new AccessToken(settings.apiKey, settings.apiSecret, { identity: "user", ttl: JOIN_SECONDS });
-      // Microphone only: the camera picture never enters the room, whatever the page does.
-      token.addGrant({ roomJoin: true, room, canSubscribe: true, canPublish: true, canPublishSources: [TrackSource.MICROPHONE], canPublishData: false, canUpdateOwnMetadata: false });
+      // Microphone only: the camera picture never enters the room, whatever the page does. In a chat not even that, only what is typed.
+      token.addGrant({ roomJoin: true, room, canSubscribe: true, canPublish: !typed, canPublishSources: typed ? [] : [TrackSource.MICROPHONE], canPublishData: typed, canUpdateOwnMetadata: false });
       return token.toJwt();
     },
     close: (room) => rooms.deleteRoom(room),
