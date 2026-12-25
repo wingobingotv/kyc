@@ -1,10 +1,10 @@
-import { ApiError, asPlatform, forTenant, publicId, type App, type Tx } from "../core/app.js";
+import { ApiError, asPlatform, forTenant, type App, type Tx } from "../core/app.js";
 import { newToken, sha256, uuid } from "../core/crypto.js";
 import { explain, guide, type OfficerTool, type Topic } from "../domain/officer.js";
 import { currentUserStep, isDone } from "../domain/workflow.js";
 import type { Call, Recording, Session, Tenant } from "../gen/client.js";
 import { callSettings, definitionOf, loadCase, lockCase, type SessionMode } from "./cases.js";
-import { callOffer, CONSENT_VERSION, consentFor, requestSupport, type UserContext } from "./journey.js";
+import { callOffer, CONSENT_VERSION, consentFor, requestSupport, roomOfCall, type UserContext } from "./journey.js";
 import { sentenceToRead } from "./declarations.js";
 import { officerFor, type OfficerVoice } from "./officers.js";
 import { providerSettings, providerView } from "./providers.js";
@@ -31,7 +31,7 @@ export interface OfficerContext {
   session: Session;
   tenant: Tenant;
 }
-const roomOf = (call: Pick<Call, "id">): string => publicId("call", call.id);
+const roomOf = roomOfCall;
 const faceRoomOf = (call: Pick<Call, "id" | "faceNumber">): string => `${roomOf(call)}_face_${call.faceNumber}`;
 const noVideo = (status: number): ApiError => new ApiError(status, "VIDEO_UNAVAILABLE", "The assistant cannot be shown now. The call goes on by voice.");
 const unavailable = (status: number): ApiError => new ApiError(status, "CALL_UNAVAILABLE", "A call is not possible now. Continue on the screen.");
@@ -78,8 +78,10 @@ export async function startCall(app: App, user: UserContext, language: string, r
     // What is said or written goes to outside providers, so it has its own consent: given with the privacy notice, or with the press that chose this mode.
     await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: consentFor(chosen.mode), textVersion: CONSENT_VERSION, language, accepted: true, createdAt: app.now() } });
     if (offer) await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind: "CALL_RECORDING", textVersion: `${CONSENT_VERSION}/${offer.terms}`, language, accepted: recording !== null, createdAt: app.now() } });
+    // What the officer had opened stays open when the user only changes between chat, voice and video.
+    const { panelStepId = null, panelDocument = null, panelCountry = null } = open.at(-1) ?? {};
     const created = await tx.call.create({
-      data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, sessionId: user.session.id, officerId: (await officerFor(tx, language, c.workflowKey))?.id ?? null, language, mode: chosen.mode, tokenHash: new Uint8Array(hash), expiresAt: new Date(app.now().getTime() + settings.callMinutes * 60_000), createdAt: app.now() },
+      data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, sessionId: user.session.id, panelStepId, panelDocument, panelCountry, officerId: (await officerFor(tx, language, c.workflowKey))?.id ?? null, language, mode: chosen.mode, tokenHash: new Uint8Array(hash), expiresAt: new Date(app.now().getTime() + settings.callMinutes * 60_000), createdAt: app.now() },
     });
     await timeline(app, tx, user.tenant.id, c.id, "call.started", { type: "user", id: null });
     await audit(app, tx, { tenantId: user.tenant.id, actor: { type: "user", id: null }, action: "call.start", targetType: "call", targetId: roomOf(created), caseId: c.id, data: { consent: CONSENT_VERSION, recording, mode: chosen.mode } });
@@ -187,19 +189,35 @@ export async function findOfficer(app: App, token: string, late = false): Promis
 
 interface Situation {
   open: boolean;
-  step: { type: string; instruction: string; problem: string | null; attempts_left: number } | null;
+  /** `shown`: the officer has opened its interface on the user's screen. `before`: what to settle in conversation first. */
+  step: { type: string; before: string; instruction: string; problem: string | null; attempts_left: number; shown: boolean } | null;
   steps_left: number;
+  /** What is behind the user and what is still to come, in order, so that the officer can say where they are. */
+  done: string[];
+  ahead: string[];
+  /** The document the user chose, and the kinds that are accepted. */
+  document: { type: string; country: string } | null;
+  accepted: string[];
   declaration: { id: string; text: string } | null;
 }
-/** No name, number, picture, score or reason for a review: the language model cannot repeat what it never had. */
+const HIDDEN = ["WELCOME", "FACE_MATCHING", "EVIDENCE_VALIDATION"];
+/** How far the user is and which document they use. No name, number, picture, score or reason for a review: the language model cannot repeat what it never had. */
 async function situation(app: App, tx: Tx, tenant: Tenant, call: Call): Promise<Situation> {
   const c = await loadCase(tx, call.caseId);
   const step = c.status === "IN_PROGRESS" ? currentUserStep(c.steps) : undefined;
+  const doc = await tx.identityDocument.findFirst({ where: { caseId: c.id, supersededAt: null } });
+  // Read again: the officer's own tools change it during the call.
+  const { panelStepId } = await tx.call.findUniqueOrThrow({ where: { id: call.id }, select: { panelStepId: true } });
+  const mine = [...c.steps].sort((a, b) => a.position - b.position).filter((s) => !HIDDEN.includes(s.type) && s.status !== "NOT_APPLICABLE");
   return {
     open: Boolean(step),
+    done: mine.filter((s) => isDone(s.status)).map((s) => s.type),
+    ahead: step ? mine.filter((s) => !isDone(s.status) && s.id !== step.id).map((s) => s.type) : [],
+    document: doc && { type: doc.type, country: doc.country },
+    accepted: definitionOf(c).documents.map((d) => d.type),
     // Read out word for word. It never goes through the language model, which could change what someone declares.
     declaration: step?.type === "VIDEO_DECLARATION" ? await sentenceToRead(app, tx, tenant, call.sessionId, step.id) : null,
-    step: step ? { type: step.type, ...guide(step.type, step.code), attempts_left: Math.max(0, step.maxAttempts - step.attempts) } : null,
+    step: step ? { type: step.type, ...guide(step.type, step.code), attempts_left: Math.max(0, step.maxAttempts - step.attempts), shown: panelStepId === step.id } : null,
     steps_left: step ? c.steps.filter((s) => !isDone(s.status) && !["FACE_MATCHING", "EVIDENCE_VALIDATION"].includes(s.type)).length : 0,
   };
 }
@@ -231,10 +249,43 @@ export async function officerLeft(app: App, { call, tenant }: OfficerContext, re
   await closeRooms(app, [call]);
 }
 
+/** What of it the language model gets. The sentence of the declaration is not among it: the officer only reads that out. */
+const forModel = ({ declaration: _, ...rest }: Situation): Omit<Situation, "declaration"> => rest;
+
 export interface ToolCall {
   tool: OfficerTool;
   topic?: Topic;
   kind?: string;
+  /** For `open_step`: the step the officer means, and what the user said about the document. */
+  step?: string;
+  document?: string;
+  country?: string;
+}
+
+/**
+ * Shows the interface of the step that the workflow asks for now, or takes it away. This is all the officer can do to the
+ * screen: which step that is, and whether it is done, stays with the workflow. A step that is finished closes by itself.
+ */
+async function setPanel(app: App, { call, tenant }: OfficerContext, input: ToolCall | null): Promise<object> {
+  const result = await forTenant(app, tenant.id, async (tx) => {
+    const put = (panelStepId: string | null, panelDocument: string | null = null, panelCountry: string | null = null): Promise<unknown> =>
+      tx.call.updateMany({ where: { id: call.id, status: { in: [...OPEN] } }, data: { panelStepId, panelDocument, panelCountry } });
+    if (!input) {
+      await put(null);
+      return { closed: true };
+    }
+    const c = await loadCase(tx, call.caseId);
+    const step = c.status === "IN_PROGRESS" ? currentUserStep(c.steps) : undefined;
+    if (!step) return { opened: false, reason: "Everything is done. There is nothing to open." };
+    // The officer names what it opens. Otherwise it could announce one thing while the screen shows another.
+    if (input.step !== step.type) return { opened: false, reason: `Not this one. What is to do now is ${step.type}.`, ...forModel(await situation(app, tx, tenant, call)) };
+    const choosing = step.type === "DOCUMENT_SELECTION";
+    await put(step.id, choosing && definitionOf(c).documents.some((d) => d.type === input.document) ? input.document! : null, choosing ? input.country ?? null : null);
+    const { step: now } = await situation(app, tx, tenant, call);
+    return { opened: true, step: now };
+  });
+  await app.rooms?.tell(roomOf(call)).catch(() => undefined);
+  return result;
 }
 /** Every use is audited, also one that changed nothing. */
 export async function useTool(app: App, officer: OfficerContext, input: ToolCall): Promise<object> {
@@ -243,9 +294,12 @@ export async function useTool(app: App, officer: OfficerContext, input: ToolCall
     switch (input.tool) {
       case "get_current_step": {
         // This answer goes to the language model. The sentence does not: the officer gets it another way and only reads it out.
-        const { open, step, steps_left } = await forTenant(app, tenant.id, (tx) => situation(app, tx, tenant, call));
-        return { open, step, steps_left };
+        return forModel(await forTenant(app, tenant.id, (tx) => situation(app, tx, tenant, call)));
       }
+      case "open_step":
+        return setPanel(app, officer, input);
+      case "close_step":
+        return setPanel(app, officer, null);
       case "explain": {
         const c = await forTenant(app, tenant.id, (tx) => loadCase(tx, call.caseId));
         const recording = await recordingOf(app, call);
@@ -266,7 +320,7 @@ export async function useTool(app: App, officer: OfficerContext, input: ToolCall
   await forTenant(app, tenant.id, (tx) => audit(app, tx, {
     tenantId: tenant.id, actor: OFFICER, action: "officer.tool", targetType: "call", targetId: roomOf(call), caseId: call.caseId,
     // Not the kind of support: "I am being pressured" must not show in a list that many people read.
-    data: { tool: input.tool, ...(input.topic ? { topic: input.topic } : {}) },
+    data: { tool: input.tool, ...(input.topic ? { topic: input.topic } : {}), ...(input.step ? { step: input.step } : {}), ...(input.document ? { document: input.document } : {}), ...(input.country ? { country: input.country } : {}) },
   }));
   return result;
 }

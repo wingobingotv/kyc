@@ -700,6 +700,11 @@ model Call {
   /// Set while the face is shown.
   faceSince   DateTime?  @map("face_since") @db.Timestamptz(3)
   faceSeconds Int        @default(0) @map("face_seconds")
+  /// The step whose interface the officer has opened on the user's screen. The page shows nothing else of the steps during a session.
+  panelStepId   String?  @map("panel_step_id") @db.Uuid
+  /// What the user told the officer about the document. Shown in that interface for the user to confirm.
+  panelDocument String?  @map("panel_document")
+  panelCountry  String?  @map("panel_country")
   /// Null: the officer that the server is set up with.
   officerId   String?    @map("officer_id") @db.Uuid
   officer     Officer?   @relation(fields: [tenantId, officerId], references: [tenantId, id], onDelete: Restrict)

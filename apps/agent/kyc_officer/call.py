@@ -22,6 +22,8 @@ from .usage import count, tell_usage
 
 log = logging.getLogger("kyc_officer")
 USER_ARRIVES_WITHIN = 60
+# Must match CHANGED in apps/api/src/adapters/rooms.ts.
+CHANGED = "kyc.changed"
 
 config = settings()
 server = AgentServer(num_idle_processes=1)
@@ -63,12 +65,19 @@ async def hold(ctx: JobContext, api: OfficerApi, resumed: bool = False) -> EndRe
     def left(_: rtc.RemoteParticipant) -> None:
         end("USER_LEFT")
 
+    def told(packet: rtc.DataPacket) -> None:
+        # The API says that the user has done something, and nothing about what: the officer asks. Whoever writes in a chat
+        # may send data too, so only what has no sender counts: that is what a server sends.
+        if packet.topic == CHANGED and packet.participant is None:
+            officer.look()
+
     transcript = Transcript(api) if now.transcript else None
     if transcript:
         session.on("conversation_item_added", transcript.heard)
     session.on("error", failed)
     session.on("close", closed)
     ctx.room.on("participant_disconnected", left)
+    ctx.room.on("data_received", told)
 
     await ctx.connect(auto_subscribe=AutoSubscribe.SUBSCRIBE_NONE if chat else AutoSubscribe.AUDIO_ONLY)
     try:

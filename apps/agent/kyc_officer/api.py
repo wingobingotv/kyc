@@ -20,9 +20,21 @@ class CallOver(Exception):
 @dataclass(frozen=True)
 class Step:
     type: str
+    # What the officer settles in conversation before it opens the step's interface, and what the user does in it.
+    before: str
     instruction: str
     problem: str | None
     attempts_left: int
+    # The officer has opened its interface on the user's screen.
+    shown: bool
+
+
+@dataclass(frozen=True)
+class Document:
+    """The one the user chose. Its kind and its country, and nothing that is written on it."""
+
+    type: str
+    country: str
 
 
 @dataclass(frozen=True)
@@ -55,6 +67,12 @@ class Situation:
     ends_at: datetime
     step: Step | None
     steps_left: int
+    # What is behind the user and what is still to come, in order.
+    done: tuple[str, ...]
+    ahead: tuple[str, ...]
+    document: Document | None
+    # The kinds of document that this platform accepts.
+    accepted: tuple[str, ...]
     face: Showing | None
     declaration: Sentence | None
     # What the user agreed to before the call.
@@ -113,13 +131,17 @@ class OfficerApi:
 
     async def situation(self) -> Situation:
         found = await self._call("GET", "/call")
-        step, face, declaration = found["step"], found["face"], found["declaration"]
+        step, face, declaration, document = found["step"], found["face"], found["declaration"], found["document"]
         return Situation(
             language=found["language"],
             platform=found["platform"],
             ends_at=datetime.fromisoformat(found["ends_at"]),
-            step=Step(step["type"], step["instruction"], step["problem"], step["attempts_left"]) if step else None,
+            step=Step(step["type"], step["before"], step["instruction"], step["problem"], step["attempts_left"], step["shown"]) if step else None,
             steps_left=found["steps_left"],
+            done=tuple(found["done"]),
+            ahead=tuple(found["ahead"]),
+            document=Document(document["type"], document["country"]) if document else None,
+            accepted=tuple(found["accepted"]),
             face=Showing(face["number"], datetime.fromisoformat(face["ends_at"])) if face else None,
             declaration=Sentence(declaration["id"], declaration["text"]) if declaration else None,
             recorded=found["recorded"],

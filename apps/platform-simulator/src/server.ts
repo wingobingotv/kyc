@@ -25,7 +25,7 @@ const read = async (request: IncomingMessage): Promise<Buffer> => {
   return Buffer.concat(parts);
 };
 
-/** What starts by itself beside the steps. `guided` is without the assistant; `hybrid` starts as the platform's settings say. */
+/** How the assistant that leads the verification starts by itself. `guided` is without the assistant; `hybrid` starts as the platform's settings say. */
 const CALLS = ["guided", "chat", "voice", "video", "hybrid"] as const;
 const page = (note = ""): string => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Platform simulator</title>
 <style>body{font:16px/1.5 system-ui;max-width:760px;margin:32px auto;padding:0 16px}input,button,select{font:inherit;padding:8px 12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;text-align:left;padding:8px}</style>

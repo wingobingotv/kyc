@@ -17,11 +17,13 @@ interface FrameProps {
   assistant?: ReactNode;
   /** The assistant has something to show, so it gets its place. */
   beside?: boolean;
+  /** The AI officer leads and has opened nothing: it has the page to itself, and `children` is the little that stays in reach below it. */
+  alone?: boolean;
   children: ReactNode;
 }
 
 /** The frame of every page: a sheet over the whole screen on a phone, a card on a computer. */
-export function Frame({ platform, progress, side, assistant, beside = false, children }: FrameProps): ReactNode {
+export function Frame({ platform, progress, side, assistant, beside = false, alone = false, children }: FrameProps): ReactNode {
   const { t, language, setLanguage, number } = useI18n();
   const theme = useSavedTheme();
   useEffect(() => {
@@ -45,12 +47,14 @@ export function Frame({ platform, progress, side, assistant, beside = false, chi
         </div>
         <Settings language={language} setLanguage={setLanguage} theme={theme} labels={{ language: t("language"), light: t("light"), dark: t("dark") }} />
       </header>
-      <div className={`flex flex-1 flex-col lg:grid lg:flex-none lg:items-start lg:gap-6 ${columns}`}>
-        {/* On a phone this is no box of its own: the assistant comes first on the page, and its small bar can stay at the top of it. */}
-        <div className="max-lg:contents lg:sticky lg:top-6 lg:col-start-2 lg:row-start-1 lg:flex lg:max-h-[calc(100dvh-3rem)] lg:flex-col lg:gap-6">
+      <div className={`flex flex-1 flex-col ${alone ? "lg:mx-auto lg:w-full lg:max-w-3xl" : `lg:grid lg:flex-none lg:items-start lg:gap-6 ${columns}`}`}>
+        {/* On a phone this is no box of its own: the assistant comes first on the page, and its small bar can stay at the top of it.
+            It is the same box whether the assistant is alone or not, so a session goes on as it is when something opens beside it. */}
+        <div className={alone ? "contents" : "max-lg:contents lg:sticky lg:top-6 lg:col-start-2 lg:row-start-1 lg:flex lg:max-h-[calc(100dvh-3rem)] lg:flex-col lg:gap-6"}>
           {assistant}
-          {side ? <aside className="hidden min-h-0 overflow-y-auto rounded-[1.75rem] border border-line/60 bg-card/70 p-6 backdrop-blur lg:block">{side}</aside> : null}
+          {side && !alone ? <aside className="hidden min-h-0 overflow-y-auto rounded-[1.75rem] border border-line/60 bg-card/70 p-6 backdrop-blur lg:block">{side}</aside> : null}
         </div>
+        {alone ? <main className="grid grid-cols-2 gap-2 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:flex lg:justify-center lg:px-0 lg:pt-3 lg:pb-0">{children}</main> : (
         <div className={`sheet flex flex-1 flex-col rounded-t-[1.75rem] bg-card lg:col-start-1 lg:row-start-1 lg:rounded-[1.75rem] lg:border lg:border-line/60 ${beside || side ? "" : "lg:mx-auto lg:w-full lg:max-w-2xl"}`}>
           {progress ? (
             <div className="grid gap-2 px-5 pt-5 lg:px-10 lg:pt-8">
@@ -68,6 +72,7 @@ export function Frame({ platform, progress, side, assistant, beside = false, chi
           ) : null}
           <main className="enter flex w-full flex-1 flex-col gap-4 px-5 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:mx-auto lg:min-h-[32rem] lg:max-w-2xl lg:px-10 lg:py-8">{children}</main>
         </div>
+        )}
       </div>
     </div>
   );

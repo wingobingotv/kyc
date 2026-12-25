@@ -89,6 +89,49 @@ Only the look and the arrangement of the user's pages changed (`apps/web`). Sess
 
 Checked on the development machine only as still pictures of the real page with scripted sessions, in phone and computer sizes, both themes, and English, Persian, Arabic and French. The running page is still to be looked at on the server.
 
+## Changed on 25 December 2026: the officer conducts the verification (DEV-431, stage 1)
+
+Before, the page showed a form for each step and the assistant explained it. Now the assistant leads: **the officer conducts, the server rules, the page obeys.**
+
+- **The page shows the officer and nothing else** while a session runs: no form, no list of steps, no progress bar. Below it stay only "Help or another way" and "Continue without the assistant".
+- **The officer opens each interface itself.** It says what comes, asks what it needs (which document, which country, whether the user is ready), and then opens the step's interface: the camera, the choice, the details. The interface closes by itself when the step is done, and the officer goes on to the next one without being asked.
+- **What the user says about the document is filled in.** The kind and the country that the user names appear in the choice of document. The user checks them and confirms there; the officer's words alone choose nothing.
+- **The test of the camera starts by itself** once the officer has opened it and said that the browser will ask.
+- **When nothing happens,** the officer speaks again after 20 seconds of silence (45 in a chat), at most twice for a step.
+- **Without a session everything is as before:** the page shows the steps one after the other. This is what happens when the user declines the assistant, ends it, or when it fails.
+
+### What the officer can do now
+
+| Tool | Effect |
+|---|---|
+| `get_current_step` | What is done, what is next, whether its interface is open, the kind and country of the chosen document |
+| `open_step` | Shows the interface of the step that is next. It has to name the step; any other stays shut |
+| `close_step` | Takes the interface away again, when the user wants to pause or ask first |
+| `explain`, `request_human_support`, `end_call` | As before |
+
+Still no tool finishes, skips, repeats or judges a step, and none reads or writes a name, a number or a picture. Opening an interface changes one field of the session (`calls.panel_step_id`) and nothing of the case. The test that uses every tool with every argument at every step and compares the whole case before and after covers the new tools too.
+
+### How the three sides hear of a change
+
+| Who | How |
+|---|---|
+| Officer | The API sends a message without content into the session's room after every action of the user on a step. The officer then asks the API what is true. It still looks every 1.5 s, in case a message is lost |
+| Page | The same message, after the officer has opened or closed something. The page then asks the API, and every 5 s besides |
+| Both | Accept the message only from the server: a user in a chat may send data into the room, and that is ignored |
+
+The message carries no fact, so there is nothing in it to forge: a false one only makes someone ask the API once more.
+
+### Not in this stage
+
+1. The officer still does not get the details that were read from the document, and long numbers are still removed from the user's words. Reading the details back and confirming them in conversation is stage 2.
+2. The officer does not see the camera. Guidance from the live picture, by our own engine on our server, is stage 3.
+3. The order of the steps is fixed. A free order, settings for administrators and the interview in the reviewers' timeline are stage 4.
+4. No real conversation has been held with it yet. How well the language model leads, and whether it opens each interface at the right moment, has to be judged in real sessions in all four languages.
+
+### Database
+
+`calls` has three new columns, all empty by default: `panel_step_id`, `panel_document`, `panel_country`. The version before this one runs with them in place.
+
 ## Before real users
 
 Everything listed for Phase 2 · LiveAvatar's written permission and a data processing agreement · the new sentence about the picture in the consent text checked by a lawyer · native speakers judging lips and voice together · a decision between LiveAvatar and bitHuman.

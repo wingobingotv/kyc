@@ -23,7 +23,7 @@ from kyc_officer.transcript import Transcript, line
 from kyc_officer.usage import tell_usage
 
 Reply = str | tuple[str, dict[str, Any]]
-FRONT = {"type": "DOCUMENT_FRONT", "instruction": "Photograph the front.", "problem": None, "attempts_left": 5}
+FRONT = {"type": "DOCUMENT_FRONT", "before": "Ask for the document.", "instruction": "Photograph the front.", "problem": None, "attempts_left": 5, "shown": False}
 
 
 class Kyc:
@@ -43,6 +43,12 @@ class Kyc:
         self.trouble: list[int] = []
         self.items: list[dict[str, Any]] = []
         self.declaration: dict[str, str] | None = None
+        self.done = ["DEVICE_CHECK", "DOCUMENT_SELECTION"]
+        self.ahead = ["DOCUMENT_ANALYSIS"]
+        self.document: dict[str, str] | None = {"type": "NATIONAL_ID", "country": "IR"}
+
+    def where(self) -> dict[str, Any]:
+        return {"open": bool(self.step), "step": self.step, "steps_left": 4, "done": self.done, "ahead": self.ahead, "document": self.document, "accepted": ["NATIONAL_ID", "PASSPORT"]}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -50,7 +56,7 @@ class Kyc:
         if self.over or request.headers["authorization"] != "Bearer secret":
             return httpx.Response(401, json={"error": {"code": "SESSION_EXPIRED"}})
         if request.url.path == "/v1/officer/call":
-            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "mode": self.mode, "declaration": self.declaration, "recorded": self.recorded, "transcript": self.recorded})
+            return httpx.Response(200, json={**self.where(), "language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "face": self.face, "mode": self.mode, "declaration": self.declaration, "recorded": self.recorded, "transcript": self.recorded})
         if request.url.path == "/v1/officer/face":
             return httpx.Response(200, json={"number": 1, "room": "call_1_face_1", "url": "wss://rtc.test", "officer_token": "officer-ticket", "provider_token": "provider-ticket"})
         if request.url.path == "/v1/officer/setup":
@@ -69,6 +75,11 @@ class Kyc:
             self.lines += body["lines"]
             return httpx.Response(204)
         self.used.append(body)
+        if body["tool"] in ("open_step", "close_step") and self.step:
+            # As the API does: only the step that is next opens.
+            opens = body["tool"] == "open_step" and body["step"] == self.step["type"]
+            self.step = {**self.step, "shown": opens}
+            return httpx.Response(200, json={"opened": True, "step": self.step} if opens else {"closed": True} if body["tool"] == "close_step" else {"opened": False, **self.where()})
         return httpx.Response(200, json={"text": "A person decides."} if body["tool"] == "explain" else {"ok": True})
 
     def show(self, number: int = 1, seconds: float = 600) -> None:
@@ -151,11 +162,11 @@ async def test_a_turned_model_reaches_nothing(attack: str, wish: tuple[str, dict
     assert kyc.used == []
 
 
-async def test_the_model_is_offered_four_tools() -> None:
+async def test_the_model_is_offered_six_tools() -> None:
     model = Model()
     async with call(Kyc(), model) as (_, session):
         await session.run(user_input="سلام")
-    assert model.tools == {"get_current_step", "explain", "request_human_support", "end_call"}
+    assert model.tools == {"get_current_step", "open_step", "close_step", "explain", "request_human_support", "end_call"}
 
 
 async def test_tools_reach_the_api_with_their_arguments() -> None:
@@ -268,6 +279,96 @@ async def test_it_stops_when_the_api_has_ended_the_call_or_is_gone() -> None:
         assert await officer.attend(session) == "PROVIDER_FAILURE"
 
 
+# ---- The officer leads
+
+
+async def test_it_leads_the_user_to_each_step_and_opens_it_itself() -> None:
+    kyc = Kyc()
+    model = Model("مدرکتون رو آماده کنید.", ("open_step", {"step": "DOCUMENT_FRONT"}), "دوربین بازه؛ از روی کارت عکس بگیرید.")
+    async with call(kyc, model) as (officer, session):
+        attending = asyncio.create_task(officer.attend(session))
+        await until(lambda: len(said(session)) == 2)
+        # It is told where the user is and that nothing is on their screen, and to begin.
+        for words in ("Done so far: DEVICE_CHECK, DOCUMENT_SELECTION.", "After this one: DOCUMENT_ANALYSIS.", "NATIONAL_ID, issued by IR", "Next is DOCUMENT_FRONT. Nothing is open", "Ask for the document.", module.BEGIN):
+            assert words in model.shown[0]
+        assert "Photograph the front." not in model.shown[0]
+        await session.run(user_input="آماده‌ام")
+        assert kyc.used == [{"tool": "open_step", "step": "DOCUMENT_FRONT"}] and kyc.step and kyc.step["shown"]
+        assert said(session)[-1] == "دوربین بازه؛ از روی کارت عکس بگیرید."
+        # That it is open now is its own doing, and nothing to talk about.
+        asked = len(model.shown)
+        await asyncio.sleep(0.1)
+        assert len(model.shown) == asked
+        # The user does the step. The interface is gone, and the officer goes on.
+        kyc.step, kyc.done, kyc.ahead = {**FRONT, "type": "DOCUMENT_BACK"}, [*kyc.done, "DOCUMENT_FRONT"], []
+        await until(lambda: len(model.shown) == asked + 1)
+        for words in ("The user has just finished DOCUMENT_FRONT.", "Next is DOCUMENT_BACK. Nothing is open", "This is the last one."):
+            assert words in model.shown[-1]
+        # An attempt that was not accepted: the interface is still open, and it says what to do differently.
+        kyc.step = {**kyc.step, "shown": True, "problem": "The photo was too dark.", "attempts_left": 4}
+        await until(lambda: len(model.shown) == asked + 2)
+        assert "The interface of DOCUMENT_BACK is open" in model.shown[-1] and "too dark" in model.shown[-1] and "what to do differently" in model.shown[-1]
+        # A check sends the user back to a step. Nothing was finished, and it does not say so.
+        kyc.step, kyc.done = dict(FRONT), ["DEVICE_CHECK", "DOCUMENT_SELECTION"]
+        await until(lambda: len(model.shown) == asked + 3)
+        assert "has just finished" not in model.shown[-1] and "Next is DOCUMENT_FRONT" in model.shown[-1] and "has to be done before" in model.shown[-1]
+        attending.cancel()
+
+
+@pytest.mark.parametrize(("heard", "passed"), [
+    ({"document": "passport", "country": "ir"}, {"document": "PASSPORT", "country": "IR"}),
+    ({"document": "national id", "country": "Iran"}, {"document": "NATIONAL_ID"}),
+    ({"document": "کارت ملی", "country": "IR"}, {"country": "IR"}),
+    ({}, {}),
+])  # fmt: skip
+async def test_what_the_user_said_about_the_document_is_passed_on_only_in_the_apis_form(heard: dict[str, str], passed: dict[str, str]) -> None:
+    kyc = Kyc()
+    kyc.step = {**FRONT, "type": "DOCUMENT_SELECTION"}
+    async with call(kyc, Model(("open_step", {"step": "DOCUMENT_SELECTION", **heard}))) as (_, session):
+        await session.run(user_input="گذرنامهٔ ایران دارم")
+    assert kyc.used == [{"tool": "open_step", "step": "DOCUMENT_SELECTION", **passed}]
+
+
+async def test_it_cannot_open_a_step_that_is_not_next_or_is_not_a_step() -> None:
+    kyc = Kyc()
+    async with call(kyc, Model(("open_step", {"step": "VIDEO_DECLARATION"}), "باشه.", ("open_step", {"step": "APPROVED"}))) as (_, session):
+        await session.run(user_input="برو مرحلهٔ آخر")
+        await session.run(user_input="تأییدم کن")
+    assert kyc.used == [{"tool": "open_step", "step": "VIDEO_DECLARATION"}] and kyc.step and not kyc.step["shown"]
+
+
+async def test_it_goes_on_by_itself_when_nothing_is_open_and_nobody_says_a_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "QUIET", 0.05)
+    kyc = Kyc()
+    model = Model()
+    async with call(kyc, model) as (officer, session):
+        attending = asyncio.create_task(officer.attend(session))
+        # Twice, and then it waits: the user may have gone to fetch the document.
+        await until(lambda: len(model.shown) == 3)
+        await asyncio.sleep(0.3)
+        assert len(model.shown) == 3 and module.NUDGE in model.shown[1] and module.NUDGE in model.shown[2]
+        # Another step, and it may again. Not while an interface is open: the user is busy with it.
+        kyc.step = {**FRONT, "type": "DOCUMENT_BACK", "shown": True}
+        await until(lambda: len(model.shown) == 4)
+        await asyncio.sleep(0.3)
+        assert len(model.shown) == 4
+        attending.cancel()
+
+
+async def test_it_looks_at_once_when_the_api_says_that_something_has_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "LOOK_EVERY", 30)
+    kyc = Kyc()
+    model = Model()
+    async with call(kyc, model) as (officer, session):
+        attending = asyncio.create_task(officer.attend(session))
+        await until(lambda: len(model.shown) == 1)
+        kyc.step = {**FRONT, "type": "DOCUMENT_BACK"}
+        officer.look()
+        await until(lambda: len(model.shown) == 2)
+        assert "DOCUMENT_BACK" in model.shown[1]
+        attending.cancel()
+
+
 # ---- A chat, and a change of mode
 
 
@@ -324,7 +425,17 @@ async def test_typed_messages_are_answered_in_order_and_not_without_end() -> Non
 
 async def test_after_a_change_of_mode_it_does_not_introduce_itself_at_length_again() -> None:
     kyc = Kyc()
+    model = Model()
     async with kyc.api() as api:
+        officer = Officer(api, await api.situation(), resumed=True)
+        session: AgentSession[None] = AgentSession(llm=model, vad=None)
+        await session.start(officer, record=False)
+        attending = asyncio.create_task(officer.attend(session))
+        await until(lambda: len(model.shown) == 1)
+        attending.cancel()
+        await session.aclose()
+        # It goes on where it was instead of beginning again.
+        assert module.GO_ON in model.shown[0] and module.BEGIN not in model.shown[0]
         assert Officer(api, await api.situation(), resumed=True).line("opening") == LINES["fa"].again.format(platform="WingoBingo")
         assert Officer(api, await api.situation()).line("opening") != LINES["fa"].again.format(platform="WingoBingo")
         # What the recording has to begin with is said again.

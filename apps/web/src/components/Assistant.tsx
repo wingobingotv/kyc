@@ -16,11 +16,15 @@ interface AssistantProps {
   filming: boolean;
   /** The step below opens the user's camera, shown or not. The user's own picture in a video call gives it back for that long. */
   taken: boolean;
+  /** The assistant leads and nothing else is on the page, so it fills it. */
+  alone?: boolean;
+  /** The assistant has opened something below it. On a phone it makes room for that, as it does for a step that films. */
+  opened?: boolean;
 }
 /** What every kind of session is given to draw itself. */
 interface Part {
   call: Call;
-  /** Beside the step, with room of its own. Otherwise above it, where every line counts. */
+  /** Beside the step or alone on the page, with room of its own. Otherwise above the step, where every line counts. */
   wide: boolean;
   /** The change to another kind, or null where there is none. */
   modes: ReactNode;
@@ -58,20 +62,21 @@ function useAway(place: RefObject<HTMLElement | null>, on: boolean): boolean {
 }
 
 /**
- * The AI assistant beside the steps. Chat, voice call and video call each have a screen of their own, and each is a session of its own:
+ * The AI assistant. It leads the verification: alone on the page, or beside what it has opened there. Chat, voice call and video call each have a screen of their own, and each is a session of its own:
  * the one the platform asked for starts by itself, and a press on another one changes to it.
  */
-export function Assistant({ call, offer, caseId, filming, taken }: AssistantProps): ReactNode {
+export function Assistant({ call, offer, caseId, filming, taken, alone = false, opened = false }: AssistantProps): ReactNode {
   const { t, language } = useI18n();
   const wide = useWide();
   const [asking, setAsking] = useState<SessionMode | null>(null);
   const [reading, setReading] = useState<SessionMode | null>(null);
-  // On a phone: made small by the user, or made large although a step is filming. The second lasts as long as that step.
+  // On a phone: made small by the user, or made large although something below it needs the room. The second lasts as long as that does.
+  const below = filming || opened;
   const [folded, setFolded] = useState(false);
   const [lifted, setLifted] = useState(false);
-  const [was, setWas] = useState(filming);
-  if (was !== filming) {
-    setWas(filming);
+  const [was, setWas] = useState(below);
+  if (was !== below) {
+    setWas(below);
     setLifted(false);
   }
   const [mirror, setMirror] = useState(true);
@@ -103,9 +108,11 @@ export function Assistant({ call, offer, caseId, filming, taken }: AssistantProp
     if (phase === "off" && note && STAYS_AWAY.includes(note)) sessionStorage.setItem(left, "1");
   }, [left, note, phase]);
 
-  const small = !wide && (filming ? !lifted : folded);
-  const away = useAway(place, !wide && !small && phase !== "off");
-  const resize = (large: boolean): void => (filming ? setLifted(large) : setFolded(!large));
+  // With the page to itself it has room on a phone too, and nothing to make room for.
+  const roomy = wide || alone;
+  const small = !roomy && (below ? !lifted : folded);
+  const away = useAway(place, !roomy && !small && phase !== "off");
+  const resize = (large: boolean): void => (below ? setLifted(large) : setFolded(!large));
 
   const recording = asking && offer?.modes.find((m) => m.mode === asking)?.recording;
   const question = asking && recording ? <RecordingQuestion mode={asking} recording={recording} agree={(terms) => begin(asking, terms)} close={() => setAsking(null)} /> : null;
@@ -147,12 +154,14 @@ export function Assistant({ call, offer, caseId, filming, taken }: AssistantProp
   }
 
   // A step that films has the user's attention: there the kind of session is not changed.
-  const modes = offer && offer.modes.length > 1 && !filming ? <Modes call={call} offer={offer} choose={choose} look={wide ? "tabs" : "signs"} /> : null;
-  const part: Part = { call, wide, modes, fold: wide ? null : () => resize(false) };
+  const modes = offer && offer.modes.length > 1 && !filming ? <Modes call={call} offer={offer} choose={choose} look={roomy ? "tabs" : "signs"} /> : null;
+  const part: Part = { call, wide: roomy, modes, fold: roomy ? null : () => resize(false) };
+  // As high as the screen leaves: beside a step, under the page's head; alone, also above the little that stays below it.
+  const height = alone ? (wide ? "h-[calc(100dvh-11.25rem)] max-h-[50rem] min-h-[30rem]" : "h-[calc(100dvh-8.5rem)] min-h-[26rem]") : wide ? "h-[calc(100dvh-7.5rem)] max-h-[46rem] min-h-[30rem]" : "";
   return (
     <section ref={place} aria-label={t("assistant.title")} className={`px-3 pb-3 lg:p-0 ${small ? "sticky top-0 z-10 bg-bg/80 pt-2 backdrop-blur-md" : ""}`}>
       {small ? <Bar call={call} open={() => resize(true)} /> : (
-        <div inert={away} className={`stage flex flex-col gap-2 rounded-3xl p-2 lg:gap-3 lg:rounded-[1.75rem] lg:p-3 ${wide ? "h-[calc(100dvh-7.5rem)] max-h-[46rem] min-h-[30rem]" : ""}`}>
+        <div inert={away} className={`stage flex flex-col gap-2 rounded-3xl p-2 lg:gap-3 lg:rounded-[1.75rem] lg:p-3 ${height}`}>
           {/* The other kind was asked for and the microphone was refused. What runs goes on. */}
           {note ? <p role="alert" className="rounded-xl bg-warn/15 px-3 py-2 text-sm text-warn">{t(`call.${note}`)}</p> : null}
           {call.mode === "chat" ? <Chat {...part} /> : call.mode === "video" ? <VideoCall {...part} taken={taken || filming} mirror={mirror} setMirror={setMirror} /> : <VoiceCall {...part} />}

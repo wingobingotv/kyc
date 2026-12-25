@@ -3,7 +3,7 @@ import { act, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Assistant } from "../src/components/Assistant";
-import { cameraIn } from "../src/components/Journey";
+import { cameraIn, Journey } from "../src/components/Journey";
 import { useCall, type Call } from "../src/components/useCall";
 import { Providers } from "../src/components/Providers";
 import { WelcomeStep } from "../src/components/WelcomeStep";
@@ -34,7 +34,7 @@ const microphone = { isMuted: false, stop: vi.fn(), mute: vi.fn(async () => { mi
 const openMicrophone = vi.fn(async () => microphone);
 vi.mock("livekit-client", () => ({
   Room: FakeRoom, createLocalAudioTrack: () => openMicrophone(), Track: { Kind: { Audio: "audio" } },
-  RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed", ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected", ParticipantAttributesChanged: "participantAttributesChanged", AudioPlaybackStatusChanged: "audioPlaybackChanged", Disconnected: "disconnected", ActiveSpeakersChanged: "activeSpeakersChanged", ConnectionQualityChanged: "connectionQualityChanged", Reconnecting: "reconnecting", Reconnected: "reconnected", RecordingStatusChanged: "recordingStatusChanged" },
+  RoomEvent: { TrackSubscribed: "trackSubscribed", TrackUnsubscribed: "trackUnsubscribed", ParticipantConnected: "participantConnected", ParticipantDisconnected: "participantDisconnected", ParticipantAttributesChanged: "participantAttributesChanged", AudioPlaybackStatusChanged: "audioPlaybackChanged", Disconnected: "disconnected", ActiveSpeakersChanged: "activeSpeakersChanged", ConnectionQualityChanged: "connectionQualityChanged", Reconnecting: "reconnecting", Reconnected: "reconnected", RecordingStatusChanged: "recordingStatusChanged", DataReceived: "dataReceived" },
 }));
 /** The user's own camera: whether the page has it open, and how it would open it. */
 const mirror: { on: boolean; open: (() => Promise<MediaStream>) | null } = { on: false, open: null };
@@ -58,14 +58,22 @@ let taken = false;
 let wide = true;
 const OFFER: CallOffer = { start: "voice", modes: [{ mode: "chat", recording: null }, { mode: "voice", recording: null }, { mode: "video", recording: null }], ready: true, agreed: false, weak_network_seconds: 8 };
 let offer: CallOffer | null = OFFER;
+/** The AI officer leads and has opened nothing: the assistant has the page to itself. */
+let alone = false;
+/** The AI officer has opened something below the assistant. */
+let opened = false;
+/** What the server knows of the verification. With it, the whole page is drawn and not the assistant alone. */
+let verification: Verification | null = null;
+/** How often the page has asked for it. */
+let looked = 0;
 const asked: string[] = [];
 let answer: () => Response;
 function Page(): ReactNode {
   const now = useCall();
   useLayoutEffect(() => { call = now; });
-  return <Assistant call={now} offer={offer} caseId="case_1" filming={filming} taken={taken || filming} />;
+  return <Assistant call={now} offer={offer} caseId="case_1" filming={filming} taken={taken || filming} alone={alone} opened={opened} />;
 }
-const draw = (): Promise<void> => act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><Page /></Providers>));
+const draw = (): Promise<void> => act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme="">{verification ? <Journey /> : <Page />}</Providers>));
 const settle = async (ms = 0): Promise<void> => {
   await vi.dynamicImportSettled();
   await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -99,12 +107,20 @@ beforeEach(async () => {
   offer = OFFER;
   filming = false;
   taken = false;
+  alone = false;
+  opened = false;
+  verification = null;
+  looked = 0;
   wide = true;
   vi.stubGlobal("matchMedia", () => ({ get matches() { return wide; }, addEventListener: () => undefined, removeEventListener: () => undefined }));
   Object.assign(mirror, { on: false, open: null });
   asked.length = 0;
   answer = () => Response.json({ url: "wss://rtc.test", token: "t" }, { status: 201 });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("/me/verification")) {
+      looked += 1;
+      return Response.json(verification);
+    }
     asked.push(`${url.slice("https://api.test/v1".length)} ${String(init.body)}`);
     return url.endsWith("/end") || url.endsWith("/consents") || String(init.body).includes('"on":false') ? new Response(null, { status: 204 }) : answer();
   }));
@@ -508,6 +524,30 @@ it("makes room on a phone for a step that films, and comes back after it", async
   await draw();
   expect(buttons()).toEqual(["Mute microphone", "End call", "Make the assistant larger"]);
 });
+it("fills a phone when it has the page to itself, and makes room as soon as it has opened something", async () => {
+  wide = false;
+  alone = true;
+  await draw();
+  await begin();
+  act(() => FakeRoom.last!.join());
+  // Nothing to make room for: it cannot be made small, and the kinds of session have their names.
+  expect(buttons()).toEqual(["Chat", "Voice call", "Video call", "Mute microphone", "End call"]);
+  expect(page.querySelector(".stage")!.className).toContain("h-[calc(100dvh-8.5rem)]");
+  alone = false;
+  opened = true;
+  await draw();
+  expect(buttons()).toEqual(["Mute microphone", "End call", "Make the assistant larger"]);
+  // Whoever wants it large while something is open can have it. What is opened next gets its room again.
+  await press("Make the assistant larger");
+  expect(buttons()).toContain("Make the assistant smaller");
+  opened = false;
+  alone = true;
+  await draw();
+  opened = true;
+  alone = false;
+  await draw();
+  expect(buttons()).toEqual(["Mute microphone", "End call", "Make the assistant larger"]);
+});
 it("shows the newest answer of a chat in the small bar", async () => {
   wide = false;
   await begin("chat");
@@ -677,13 +717,13 @@ it("does not start a call while the user is filmed", async () => {
 
 // ---- The privacy notice
 
-const STEP: CurrentStep = { id: "stp_1", type: "WELCOME", problem: null, checking: false };
+const STEP: CurrentStep = { id: "stp_1", type: "WELCOME", problem: null, checking: false, opened: false, suggested: null };
 const welcome = async (view: Partial<Verification>): Promise<() => void> => {
   const next = vi.fn(async () => undefined);
   const whole = { platform: { name: "Example" }, account: "sara", due_at: null, retention_days: { face: 30, documents: 90 }, steps: [], call: null, ...view } as unknown as Verification;
   // From its first screen, whatever was shown before.
   await act(async () => root.render(null));
-  await act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><WelcomeStep view={whole} step={STEP} next={next} call={{ hush: vi.fn(), borrow: () => null }} /></Providers>));
+  await act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><WelcomeStep view={whole} step={STEP} next={next} call={{ hush: vi.fn(), borrow: () => null }} led={false} /></Providers>));
   await press("Start");
   await act(async () => page.querySelector<HTMLInputElement>("input[name=privacy]")!.click());
   return next;
@@ -704,4 +744,100 @@ it("goes on without the assistant on a no, and says nothing of it where there is
   expect(page.textContent).not.toContain("assistant");
   await press("Save my choices");
   expect(asked).toEqual(['/me/steps/stp_1/consents {"privacy":true,"biometric":false,"assistant":false,"language":"en"}']);
+});
+
+// ---- The AI officer leads
+
+const CHOICE: CurrentStep = { id: "stp_2", type: "DOCUMENT_SELECTION", problem: null, checking: false, opened: false, suggested: null };
+const VIEW = {
+  case_id: "case_1", status: "IN_PROGRESS", language: "en", due_at: null, account: "sara", platform: { name: "Example", support_url: "https://example.test/help", return_url: "https://example.test", login_url: "https://example.test/login" },
+  retention_days: { face: 30, documents: 90 }, documents: [{ type: "NATIONAL_ID", back: true }, { type: "PASSPORT", back: false }], document: null, reading: null, declaration: null,
+  steps: [{ id: "stp_1", type: "DEVICE_CHECK", done: true }, { id: "stp_2", type: "DOCUMENT_SELECTION", done: false }, { id: "stp_3", type: "DOCUMENT_ANALYSIS", done: false }],
+  current_step: CHOICE, call: { ...OFFER, agreed: true },
+} satisfies Verification;
+/** What the server sends into the room. It has no sender. */
+const told = async (room: FakeRoom, from?: object, topic = "kyc.changed"): Promise<void> => {
+  await act(async () => {
+    room.emit("dataReceived", new Uint8Array([1]), from, 0, topic);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await settle();
+};
+const QUESTION = "Which document do you have?";
+/** Without the page's own head, which has the choice of light and dark. */
+const inPage = (): string[] => buttons().filter((b) => b !== "Light / Dark");
+const lead = async (): Promise<FakeRoom> => {
+  verification = VIEW;
+  await draw();
+  await settle();
+  // The user agreed to the assistant with the privacy notice, so it comes by itself.
+  expect(asked).toEqual([started("voice", "en")]);
+  const room = FakeRoom.last!;
+  act(() => room.join());
+  return room;
+};
+
+it("shows the officer alone while it leads, and of a step only what the officer has opened", async () => {
+  const room = await lead();
+  // No form, no list of steps and no bar: the officer says where the user is.
+  expect(page.textContent).not.toContain(QUESTION);
+  expect(page.querySelector("[role=progressbar]")).toBeNull();
+  expect(page.querySelector("nav")).toBeNull();
+  expect(inPage()).toEqual(["Chat", "Voice call", "Video call", "Mute microphone", "End call", "Help or another way", "Continue without the assistant"]);
+
+  // The officer opens the choice of document with what the user said. The server says that something has changed, and the page asks what.
+  verification = { ...VIEW, current_step: { ...CHOICE, opened: true, suggested: { type: "PASSPORT", country: "IR" } } };
+  await told(room);
+  expect(page.textContent).toContain(QUESTION);
+  expect(page.textContent).toContain("This is what you told the assistant.");
+  expect(page.querySelector<HTMLSelectElement>("main select")!.value).toBe("IR");
+  expect(page.querySelector("[role=progressbar]")).toBeNull();
+  expect(buttons()).not.toContain("Continue without the assistant");
+  expect(asked).toHaveLength(1);
+
+  // The user confirms there. The step is done, so its interface is gone, and the officer is alone again.
+  verification = { ...VIEW, document: { country: "IR", type: "PASSPORT" }, current_step: { id: "stp_3", type: "DOCUMENT_ANALYSIS", problem: null, checking: false, opened: false, suggested: null } };
+  await press("Continue");
+  expect(asked.at(-1)).toBe('/me/steps/stp_2/document {"country":"IR","type":"PASSPORT"}');
+  expect(page.textContent).not.toContain(QUESTION);
+  // The session goes on as it is.
+  expect(inPage().slice(0, 5)).toEqual(["Chat", "Voice call", "Video call", "Mute microphone", "End call"]);
+  expect(buttons()).toContain("Continue without the assistant");
+  expect(FakeRoom.all).toHaveLength(1);
+  expect(room.disconnect).not.toHaveBeenCalled();
+});
+it("closes what the officer takes away again, and finds by itself what it was not told of", async () => {
+  const room = await lead();
+  verification = { ...VIEW, current_step: { ...CHOICE, opened: true } };
+  await told(room);
+  expect(page.textContent).toContain(QUESTION);
+  verification = VIEW;
+  await told(room);
+  expect(page.textContent).not.toContain(QUESTION);
+  // The message got lost: the page asks every few seconds while the officer leads.
+  verification = { ...VIEW, current_step: { ...CHOICE, opened: true } };
+  await settle(5000);
+  expect(page.textContent).toContain(QUESTION);
+});
+it("believes only the server that something has changed", async () => {
+  const room = await lead();
+  const before = looked;
+  // Whoever writes in a chat may send data into the room. It is not the server, so nothing is asked.
+  await told(room, { identity: "someone" });
+  await told(room, undefined, "other");
+  expect(looked).toBe(before);
+  await told(room);
+  expect(looked).toBe(before + 1);
+});
+it("shows the steps by itself again as soon as the session is over", async () => {
+  await lead();
+  await press("Continue without the assistant");
+  expect(asked.at(-1)).toContain("/me/call/end");
+  expect(page.textContent).toContain(QUESTION);
+  expect(page.querySelector("[role=progressbar]")).not.toBeNull();
+  expect(page.querySelector("nav")).not.toBeNull();
+  // It was sent away, so it does not come back by itself.
+  await settle(20_000);
+  expect(buttons()).not.toContain("End call");
+  expect(asked.filter((a) => a.startsWith("/me/call {"))).toHaveLength(1);
 });

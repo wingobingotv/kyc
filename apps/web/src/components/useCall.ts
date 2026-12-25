@@ -8,6 +8,8 @@ import type { SessionMode } from "@/types";
 const OFFICER_JOINS_WITHIN = 15_000;
 /** The recorder starts with the call, or again after a failure. After this the user is told that there is none. */
 const RECORDER_JOINS_WITHIN = 10_000;
+/** What the server sends into the room when something about the verification has changed. Must match CHANGED in apps/api/src/adapters/rooms.ts. */
+const CHANGED = "kyc.changed";
 /** Of a typed message. The officer reads no more than twice this. */
 export const MESSAGE_LENGTH = 500;
 
@@ -56,6 +58,8 @@ export interface Call {
   videoNote: VideoNote | null;
   /** `on` only while a recorder is really in one of the rooms: the media server says so, not our own plan. */
   recording: "none" | "waiting" | "on" | "missing";
+  /** Another number each time the server says that the verification has changed: the officer opened or closed something. The page then asks what. */
+  changed: number;
   /** Opens a session of this kind. One that is open gives way to it: each kind is a session of its own. */
   start: (mode: SessionMode, how: Start) => void;
   /** In a chat. */
@@ -93,7 +97,7 @@ interface Running extends Start {
 }
 const QUIET: State = {
   phase: "off", mode: null, pending: null, note: null, officer: "listening", caption: "", messages: [], since: null, muted: false, silent: false, quiet: false,
-  connection: "good", video: "off", picture: null, videoNote: null, recording: "none",
+  connection: "good", video: "off", picture: null, videoNote: null, recording: "none", changed: 0,
 };
 const NO_FACE = { video: "off", picture: null } as const;
 
@@ -111,7 +115,8 @@ function shut(call: Running | undefined): void {
 }
 
 /**
- * The assistant beside the steps: a chat, a voice call or a video call. It never touches the steps: when it fails or ends, the screen stays as it is.
+ * The session with the AI assistant: a chat, a voice call or a video call. While it runs the assistant leads, and the page shows of a step what
+ * the assistant has opened. It never touches the steps themselves: when it fails or ends, the page shows them as it does without it, and nothing is lost.
  * It is held by the page and not by a step, so it goes on while the steps change.
  */
 export function useCall(): Call {
@@ -319,6 +324,8 @@ export function useCall(): Call {
           // `thinking` too comes before a sentence that may still be said in the call.
           if (now === "listening" && call.face?.picture) change({ video: "on", picture: call.face.picture });
         })
+        // Only the server: it has no sender. It says that something has changed and nothing else, so there is nothing here to believe.
+        .on(RoomEvent.DataReceived, (_, from, __, topic) => { if (!from && topic === CHANGED && alive()) setState((s) => ({ ...s, changed: s.changed + 1 })); })
         // The officer left, or the room was closed. Which of the two makes no difference to the user.
         .on(RoomEvent.ParticipantDisconnected, () => { if (alive()) close("ended"); })
         .on(RoomEvent.Disconnected, () => { if (alive()) close("ended"); });

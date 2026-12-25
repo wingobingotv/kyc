@@ -1,8 +1,9 @@
 /**
- * What the AI officer may know and do. It is told which step is open and what helps with it.
- * There is no tool that finishes, skips or judges a step, so nothing said in a call can.
+ * What the AI officer may know and do. It leads the conversation, and it opens and closes the interface of the step
+ * that the workflow asks for next. There is no tool that finishes, skips or judges a step, so nothing said in a call can:
+ * the user does each step in its interface, and the checks are the server's.
  */
-export const OFFICER_TOOLS = ["get_current_step", "explain", "request_human_support", "end_call"] as const;
+export const OFFICER_TOOLS = ["get_current_step", "open_step", "close_step", "explain", "request_human_support", "end_call"] as const;
 export type OfficerTool = (typeof OFFICER_TOOLS)[number];
 
 export const TOPICS = ["why", "documents", "privacy", "face_check", "duration", "result", "decline", "safety"] as const;
@@ -10,16 +11,43 @@ export type Topic = (typeof TOPICS)[number];
 
 export const SUPPORT_KINDS = ["HELP", "HUMAN_ALTERNATIVE", "PRIVATE_CONCERN"] as const;
 
-/** What to do on the screen, step by step. The officer says it in the user's language. */
-const STEP_GUIDE: Record<string, string> = {
-  DEVICE_CHECK: "The screen tests the camera. The user presses the button and allows the camera when the browser asks.",
-  DOCUMENT_SELECTION: "The user chooses on the screen which country issued the document and which kind it is.",
-  DOCUMENT_FRONT: "The user photographs the front of the document (for a passport, the page with the photo). Lay it on a dark, plain surface, keep all four corners in the frame, avoid reflections, hold still, press the button, then check that the text is readable and confirm.",
-  DOCUMENT_BACK: "The user turns the document over and photographs the back in the same way.",
-  DOCUMENT_ANALYSIS: "The screen shows what was read from the photo, or empty fields. The user compares every detail with the document, corrects or types it exactly as printed, and confirms. They must not read the details out loud.",
-  ACTIVE_LIVENESS: "The screen asks for three movements of the head or face, one after the other, and films each for three seconds. Keep the face in the oval, make the movement slowly when the screen says so, and come back to the middle. Nobody can know the movements beforehand. Someone who cannot make them presses the button for another way, and a person helps.",
-  VIDEO_DECLARATION: "The user is filmed with sound while saying one sentence that the screen shows. Press start, read the whole sentence in a normal voice, say every digit of the code, then press done. While it is filmed the officer stays silent. Someone who cannot do this presses the button for another way, and a person helps.",
-  PASSIVE_LIVENESS: "The user takes a photo of their own face: look straight at the camera, even light from the front, no hat or sunglasses, nobody else in the picture.",
+/**
+ * Each step as the officer conducts it: what to settle in conversation before its interface is opened, and what the
+ * user sees and does in it. The officer says it in the user's language and in its own words.
+ */
+const STEP_GUIDE: Record<string, [before: string, inside: string]> = {
+  DEVICE_CHECK: [
+    "Say that you first make sure that the camera works, and that the browser will ask for permission to use it.",
+    "The interface tests the camera by itself as soon as it is open. The user only allows the camera when the browser asks; nothing is photographed. If the user says that the camera is refused, they allow it in the browser's address bar and press the button to try again. If it says that the camera is not sharp enough, a phone or a better camera is needed.",
+  ],
+  DOCUMENT_SELECTION: [
+    "Ask which identity document the user has at hand and which country issued it. Open the interface with what they said.",
+    "The interface shows the kind of document and the country, filled in with what you passed. The user checks both, changes them if they are wrong, and confirms with the button.",
+  ],
+  DOCUMENT_FRONT: [
+    "Ask the user to have the document ready: on a dark, plain surface, in good light and without reflections.",
+    "The interface is the camera. The user photographs the front of the document (for a passport, the page with the photo): all four corners in the frame, hold still, press the button, then look whether the text is readable and confirm, or take it again.",
+  ],
+  DOCUMENT_BACK: [
+    "Ask the user to turn the document over.",
+    "The interface is the camera. The user photographs the back in the same way as the front.",
+  ],
+  DOCUMENT_ANALYSIS: [
+    "Say that the user now checks what was read from the photo.",
+    "The interface shows the details that were read from the photo, or empty fields. The user compares every detail with the document, corrects or types it exactly as printed, and confirms. You are not shown these details.",
+  ],
+  ACTIVE_LIVENESS: [
+    "Say that a short check of the face follows: three small movements of the head or face, each filmed for three seconds. Ask whether the user is ready and has light on the face.",
+    "The interface asks for three movements, one after the other. Keep the face in the oval, make the movement slowly when the screen says so, and come back to the middle. Nobody can know the movements beforehand. Someone who cannot make them presses the button for another way, and a person helps.",
+  ],
+  PASSIVE_LIVENESS: [
+    "Say that a photo of the user's face follows: even light from the front, no hat or sunglasses, nobody else in the picture.",
+    "The interface is the camera with an oval. The user looks straight at the camera, takes the photo and confirms it.",
+  ],
+  VIDEO_DECLARATION: [
+    "Say that the user will be filmed with sound while saying one sentence, that the sentence is read to them first, and that you are silent while it is filmed.",
+    "The user agrees and presses start. The sentence is then read out to them. They start the recording, read the whole sentence from the screen in a normal voice, say every digit of the code, and press done. Someone who cannot do this presses the button for another way, and a person helps.",
+  ],
 };
 
 /** The same codes as `problem.*` in the web app. Some come from our checks and some from a reviewer. */
@@ -50,11 +78,9 @@ export const PROBLEM_GUIDE: Record<string, string> = {
   FACE_NOT_CLEAR: "The face could not be seen clearly. Please take a new photo in even light.",
 };
 
-export function guide(step: string, problem: string | null): { instruction: string; problem: string | null } {
-  return {
-    instruction: STEP_GUIDE[step] ?? "The user follows the instructions on the screen.",
-    problem: problem ? (PROBLEM_GUIDE[problem] ?? "This step has to be done again. The screen shows how.") : null,
-  };
+export function guide(step: string, problem: string | null): { before: string; instruction: string; problem: string | null } {
+  const [before, inside] = STEP_GUIDE[step] ?? ["Say what comes next.", "The user follows the instructions in the interface."];
+  return { before, instruction: inside, problem: problem ? (PROBLEM_GUIDE[problem] ?? "This step has to be done again. The interface shows how.") : null };
 }
 
 interface Facts {
@@ -72,9 +98,9 @@ export function explain(topic: Topic, f: Facts): string {
     documents: `Accepted documents: ${f.documents.map((d) => d.toLowerCase().replaceAll("_", " ")).join(", ")}. It must be the original, valid and the user's own.`,
     privacy: `Photos and details are stored encrypted. Only authorised reviewers of ${f.platform} open them, and each view is recorded. Documents are kept for ${f.documentDays} days and face photos for ${f.faceDays} days after the decision. ${f.recording ? `The user agreed that this call is recorded${f.recording.transcript ? " and written down" : ""}. That is kept for ${f.recording.days} days after the case ends. The user's own camera is not part of it.` : "This call is not recorded."} The full notice is on the screen of the first step.`,
     face_check: "Software compares the face photo, the movements and the document, and a person looks at the result and decides. It is optional: without it, a person arranges another way.",
-    duration: "The steps on the screen usually take a few minutes. How long the review takes depends on the reviewers; no time can be promised.",
+    duration: "The verification usually takes a few minutes. How long the review takes depends on the reviewers; no time can be promised.",
     result: `A person at ${f.platform} reviews everything and decides. Neither the officer nor this call can say or influence the result. The user is told by ${f.platform}.`,
-    decline: "The user can stop at any time and continue later at the same step, continue on the screen without the call, or ask for a person.",
+    decline: "The user can stop at any time and continue later where they stopped, go on by themselves on the screen without the officer, or ask for a person.",
     safety: "Nobody should be made to do this. Someone who is under pressure can ask for a private contact, and only a reviewer sees that.",
   }[topic];
 }

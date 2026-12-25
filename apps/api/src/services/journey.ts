@@ -13,7 +13,7 @@ import { audit, ENGINE, timeline } from "./records.js";
 import { activateNext } from "./sessions.js";
 
 /** The notice texts live in the web app under this version. Change both together. */
-export const CONSENT_VERSION = "2026-12-26";
+export const CONSENT_VERSION = "2026-12-27";
 
 export interface UserContext {
   session: Session;
@@ -27,6 +27,22 @@ const EVIDENCE_KIND: Record<string, string> = { DOCUMENT_FRONT: "DOCUMENT_FRONT"
  * the step must be the current one: the browser cannot skip ahead or go back on its own.
  */
 export async function onCurrentStep(app: App, user: UserContext, stepId: string, types: string[], work: (tx: Tx, c: FullCase, step: Step) => Promise<void>): Promise<void> {
+  await changeStep(app, user, stepId, types, work);
+  await tellOfficer(app, user);
+}
+
+/** The name of a session's room at the media server. */
+export const roomOfCall = (call: { id: string }): string => publicId("call", call.id);
+const OPEN_CALLS = ["STARTING", "ACTIVE"] as const;
+
+/** The officer of an open session learns at once that something has changed, instead of at its next look. Whether the media server hears this changes nothing here. */
+export async function tellOfficer(app: App, user: UserContext): Promise<void> {
+  if (!app.rooms) return;
+  const open = await forTenant(app, user.tenant.id, (tx) => tx.call.findMany({ where: { sessionId: user.session.id, status: { in: [...OPEN_CALLS] } }, select: { id: true } }));
+  await Promise.all(open.map((call) => app.rooms!.tell(roomOfCall(call)).catch(() => undefined)));
+}
+
+async function changeStep(app: App, user: UserContext, stepId: string, types: string[], work: (tx: Tx, c: FullCase, step: Step) => Promise<void>): Promise<void> {
   await forTenant(app, user.tenant.id, async (tx) => {
     const c = await lockCase(tx, user.session.caseId);
     const step = c.steps.find((s) => s.id === stepId);
@@ -288,6 +304,9 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
     const current = c.status === "IN_PROGRESS" ? currentUserStep(c.steps) : undefined;
     const visible = c.steps.filter((s) => !(BACKGROUND_STEPS as string[]).includes(s.type) && s.status !== "NOT_APPLICABLE");
     const offer = callOffer(app, settings, recording, c);
+    // During a session the officer opens the interface of a step, and the page shows it only then.
+    const session = current ? await tx.call.findFirst({ where: { sessionId: user.session.id, status: { in: [...OPEN_CALLS] } }, orderBy: { createdAt: "desc" } }) : null;
+    const opened = Boolean(current) && session?.panelStepId === current!.id;
     // Given with the privacy notice, or with the press that started an earlier session. An older text said nothing of a start by itself.
     const agreed = offer !== null && (await tx.consent.count({ where: { caseId: c.id, kind: consentFor(offer.start), textVersion: CONSENT_VERSION, accepted: true } })) > 0;
     return {
@@ -309,7 +328,11 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
       // Only finished or not finished. That a step needs review is never shown to the user.
       steps: visible.map((s) => ({ id: publicId("step", s.id), type: s.type, done: ["PASSED", "NEEDS_REVIEW"].includes(s.status) })),
       current_step: current
-        ? { id: publicId("step", current.id), type: current.type, checking: current.status === "CHECKING", problem: current.code, alternative: (STEPS_WITH_ALTERNATIVE as string[]).includes(current.type), attempts_left: Math.max(0, current.maxAttempts - current.attempts) }
+        ? {
+          id: publicId("step", current.id), type: current.type, checking: current.status === "CHECKING", problem: current.code, alternative: (STEPS_WITH_ALTERNATIVE as string[]).includes(current.type), attempts_left: Math.max(0, current.maxAttempts - current.attempts),
+          // What the user told the officer about the document. It is only filled in; the user confirms it.
+          opened, suggested: opened && (session!.panelDocument || session!.panelCountry) ? { type: session!.panelDocument, country: session!.panelCountry } : null,
+        }
         : null,
     };
   });

@@ -13,13 +13,16 @@ export function DocumentStep({ view, step, next }: StepProps): ReactNode {
   const api = useApi();
   const { t, code, language } = useI18n();
   const { busy, error, send } = useStep(next);
-  const [country, setCountry] = useState(view.document?.country ?? "");
-  const [type, setType] = useState(view.document?.type ?? "");
   const list = useMemo(() => countries(LOCALE[language]), [language]);
+  // What the user told the AI officer comes first: it is newer than an earlier choice. Only what can be chosen here is taken from it.
+  const told = step.suggested;
+  const [country, setCountry] = useState(() => (list.some((c) => c.code === told?.country) ? told!.country! : view.document?.country ?? ""));
+  const [type, setType] = useState(() => (view.documents.some((d) => d.type === told?.type) ? told!.type! : view.document?.type ?? ""));
   return (
     <>
       <Title>{t("document.title")}</Title>
       <Problem reason={step.problem} />
+      {told ? <Notice>{t("document.told")}</Notice> : null}
       <Field label={t("document.country")}>
         {(props) => (
           <Select {...props} value={country} onChange={(e) => setCountry(e.target.value)}>

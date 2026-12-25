@@ -12,6 +12,10 @@ export interface CurrentStep {
   problem: string | null;
   /** The server is still looking at what was sent. */
   checking: boolean;
+  /** The AI officer has opened this step's interface. During a session the page shows it only then. */
+  opened: boolean;
+  /** What the user told the officer about the document. It is filled in, and the user confirms it. */
+  suggested: { type: string | null; country: string | null } | null;
 }
 /** What was read from the document, in the document's own calendar. */
 export interface Reading {
@@ -66,4 +70,6 @@ export interface StepProps {
   step: CurrentStep;
   next: () => Promise<void>;
   call: Pick<Call, "hush" | "borrow">;
+  /** The AI officer leads and has opened this interface. It has said what it is for. */
+  led: boolean;
 }

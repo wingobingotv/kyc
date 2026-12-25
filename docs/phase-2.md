@@ -2,6 +2,8 @@
 
 24 December 2026 · DEV-419
 
+> Since DEV-431 the assistant leads the verification and opens each step's interface itself. What is different from this page is in [phase-3.md](phase-3.md), "the officer conducts the verification".
+
 ## Done
 
 - **A voice call beside the steps.** After the privacy step a user may talk to an AI assistant in Persian, Arabic, English or French. It says what to do, answers questions and notices by itself when a step is finished or a photo was refused.

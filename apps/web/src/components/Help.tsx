@@ -6,8 +6,11 @@ import { useI18n } from "@/i18n";
 import type { Platform } from "@/types";
 
 const KINDS = ["HELP", "HUMAN_ALTERNATIVE", "PRIVATE_CONCERN"] as const;
+/** Small, and still large enough for a finger. On a phone its words may take two lines. */
+export const REACH = "min-h-11 py-1 leading-tight";
 
-export function Help({ platform }: { platform: Platform }): ReactNode {
+/** `small`: under the AI assistant when it has the page to itself, where it only has to stay in reach. */
+export function Help({ platform, small = false }: { platform: Platform; small?: boolean }): ReactNode {
   const api = useApi();
   const { t } = useI18n();
   const { busy, failure, run, clear } = useAction();
@@ -26,7 +29,7 @@ export function Help({ platform }: { platform: Platform }): ReactNode {
   });
   return (
     <>
-      <Button kind="plain" onClick={show}>{t("help")}</Button>
+      <Button kind="plain" small={small} className={small ? REACH : ""} onClick={show}>{t("help")}</Button>
       {open ? (
         <Dialog title={t("help.title")} close={t("close")} onClose={() => setOpen(false)}>
           {sent ? <p role="status">{t("help.sent")}</p> : (

@@ -1,7 +1,9 @@
-import { AccessToken, AgentDispatchClient, EgressClient, EgressStatus, EncodedFileType, RoomServiceClient, StartEgressRequest, TrackSource } from "livekit-server-sdk";
+import { AccessToken, AgentDispatchClient, DataPacket_Kind, EgressClient, EgressStatus, EncodedFileType, RoomServiceClient, StartEgressRequest, TrackSource } from "livekit-server-sdk";
 
 /** Must match agent_name in apps/agent/kyc_officer/call.py. */
 const OFFICER = "kyc-officer";
+/** Must match CHANGED in apps/agent/kyc_officer/call.py and in the web app's useCall.ts. */
+export const CHANGED = "kyc.changed";
 const JOIN_SECONDS = 600;
 /** Seconds. How long an empty room waits for someone, and for someone who lost the connection. */
 const EMPTY = { emptyTimeout: 60, departureTimeout: 20 };
@@ -15,6 +17,8 @@ export interface CallRooms {
   /** `typed`: a chat. The user may write into the room and send no sound. In a call it is the other way round. */
   userToken(room: string, typed: boolean): Promise<string>;
   close(room: string): Promise<void>;
+  /** Tells everyone in the room that something has changed. It says nothing else: each one asks the API what. */
+  tell(room: string): Promise<void>;
   /**
    * The officer's face has a room of its own. The media server passes captions and other messages to everyone
    * in a room, also to someone who may not subscribe. So the provider of the face never enters the call itself.
@@ -104,6 +108,7 @@ export function liveKitRooms(settings: LiveKitSettings): CallRooms {
       return token.toJwt();
     },
     close: (room) => rooms.deleteRoom(room),
+    tell: (room) => rooms.sendData(room, new Uint8Array([1]), DataPacket_Kind.RELIABLE, { topic: CHANGED }),
     // `syncStreams`: only then does the browser know that the sound and the picture belong together. Otherwise it plays each
     // as soon as it arrives, and the lips come after the words. Firefox does not support it.
     openFace: async (room) => void (await rooms.createRoom({ name: room, maxParticipants: 3, syncStreams: true, ...EMPTY })),

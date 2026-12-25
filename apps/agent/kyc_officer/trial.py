@@ -34,14 +34,20 @@ SENTENCES = {
 
 
 async def main(language: str) -> None:
+    shown = [False]
+
     def answer(request: httpx.Request) -> httpx.Response:
-        step = {"type": "DOCUMENT_FRONT", "instruction": "The user photographs the front of the document. Dark, plain surface, all four corners in the frame, no reflections, hold still, press the button.", "problem": None, "attempts_left": 5}
+        step = {"type": "DOCUMENT_FRONT", "before": "Ask the user to have the document ready: on a dark, plain surface, in good light and without reflections.", "instruction": "The interface is the camera. The user photographs the front of the document: all four corners in the frame, hold still, press the button.", "problem": None, "attempts_left": 5, "shown": shown[0]}
+        where = {"open": True, "step": step, "steps_left": 4, "done": ["DEVICE_CHECK", "DOCUMENT_SELECTION"], "ahead": ["DOCUMENT_ANALYSIS", "PASSIVE_LIVENESS"], "document": {"type": "NATIONAL_ID", "country": "IR"}, "accepted": ["NATIONAL_ID", "PASSPORT"]}
         if request.method == "GET":
-            return httpx.Response(200, json={"language": language, "platform": "WingoBingo", "ends_at": (datetime.now(UTC) + timedelta(minutes=20)).isoformat(), "open": True, "step": step, "steps_left": 4, "face": None, "declaration": None, "recorded": False, "transcript": False, "mode": "voice"})
+            return httpx.Response(200, json={**where, "language": language, "platform": "WingoBingo", "ends_at": (datetime.now(UTC) + timedelta(minutes=20)).isoformat(), "face": None, "declaration": None, "recorded": False, "transcript": False, "mode": "voice"})
         body = json.loads(request.content)
         print(f"    [{' '.join(body.values())}]")
         if body["tool"] == "get_current_step":
-            return httpx.Response(200, json={"step": step, "steps_left": 4})
+            return httpx.Response(200, json=where)
+        if body["tool"] in ("open_step", "close_step"):
+            shown[0] = body["tool"] == "open_step"
+            return httpx.Response(200, json={"opened": True, "step": {**step, "shown": True}} if shown[0] else {"closed": True})
         return httpx.Response(200, json={"text": "Only authorised reviewers of WingoBingo open the photos, and each view is recorded. A person decides, and no result or time can be promised. The face photo is optional: without it, a person arranges another way."})
 
     async with OfficerApi("http://trial", "trial", httpx.MockTransport(answer)) as api:

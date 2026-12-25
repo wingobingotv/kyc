@@ -1,8 +1,9 @@
-"""The officer: four tools, a watch on the screen, and sometimes a face."""
+"""The officer: it leads the verification, opens and closes what the user sees, and sometimes has a face."""
 
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections import deque
 from collections.abc import AsyncIterable, Callable
@@ -29,6 +30,12 @@ FACE_ASKED_WITHIN = 5.0
 GOODBYE_TIME = timedelta(seconds=20)
 # About half a minute without the API. By then the officer no longer knows what is on the screen.
 MAX_MISSES = 20
+# The user sees only the officer until it opens something. If it has not and nobody says a word for this long, it goes on
+# by itself. Writing takes longer than speaking.
+QUIET = 20.0
+QUIET_IN_CHAT = 45.0
+# For each step. After that it waits: the user may have gone to fetch the document.
+MAX_NUDGES = 2
 
 # Of a typed message. The page allows less.
 MESSAGE_LENGTH = 1000
@@ -37,11 +44,47 @@ MESSAGES_A_MINUTE = 12
 
 Topic = Literal["why", "documents", "privacy", "face_check", "duration", "result", "decline", "safety"]
 Kind = Literal["HELP", "HUMAN_ALTERNATIVE", "PRIVATE_CONCERN"]
+StepName = Literal["DEVICE_CHECK", "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "VIDEO_DECLARATION"]
+# As the API takes them. Anything else that the model passes is left out: the user chooses on the screen then.
+_KIND = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
+_COUNTRY = re.compile(r"[A-Z]{2}")
+
+BEGIN = "Begin the verification now: say in one sentence what comes first, and lead the user to it."
+GO_ON = "You were with the user a moment ago, in another form of this conversation. Go on where you were, without greeting again."
+NUDGE = "It has been quiet for a while, and the user's screen still shows only you. Go on yourself: ask again for what you need, or open the interface if the user is ready."
 
 
-def describe(step: Step) -> str:
-    problem = f" The last attempt was not accepted: {step.problem} Attempts left: {step.attempts_left}." if step.problem else ""
-    return f"Step now open on the screen: {step.type}. {step.instruction}{problem}"
+def describe(now: Situation) -> str:
+    """Where the user is, for the language model. Nothing in it is about the person."""
+    step = now.step
+    if step is None:
+        return "Everything is done."
+    parts = [f"Done so far: {', '.join(now.done)}." if now.done else "Nothing is done yet.", f"After this one: {', '.join(now.ahead)}." if now.ahead else "This is the last one."]
+    if now.document:
+        parts.append(f"The user's document: {now.document.type}, issued by {now.document.country}.")
+    if step.shown:
+        parts.append(f"The interface of {step.type} is open on the user's screen. {step.instruction}")
+    else:
+        accepted = f" Accepted kinds: {', '.join(now.accepted)}." if step.type == "DOCUMENT_SELECTION" else ""
+        parts.append(f"Next is {step.type}. Nothing is open on the user's screen: they see only you. {step.before}{accepted} Then open it with open_step.")
+    if step.problem:
+        parts.append(f"The last attempt was not accepted: {step.problem} Attempts left: {step.attempts_left}.")
+    return " ".join(parts)
+
+
+def _turn(before: Step | None, now: Situation) -> str:
+    """What has just happened, and what the officer is to make of it."""
+    if before is None or now.step is None or before.type == now.step.type:
+        return "Tell the user kindly what to do differently, in one or two sentences."
+    if before.type in now.done:
+        return f"The user has just finished {before.type}. Say so in a few words, and go straight on with what is next."
+    # A check has sent the user back. Nothing was finished, so nothing is praised.
+    return "This has to be done before the verification can go on. Say so kindly, and lead the user to it."
+
+
+def _matter(step: Step | None) -> tuple[str, str | None, int] | None:
+    """What the officer reacts to. Not whether the interface is open: only the officer itself opens and closes it."""
+    return (step.type, step.problem, step.attempts_left) if step else None
 
 
 def typed(clock: Callable[[], float] = time.monotonic) -> Callable[[AgentSession[None], room_io.TextInputEvent], None]:
@@ -73,7 +116,7 @@ class Officer(Agent):
         super().__init__(instructions=instructions(self.language, now.platform, who.name if who else None, who.manner if who else "", self.chat))
         self._name = who.name if who else None
         self._api = api
-        self._seen = now.step
+        self._now = now
         self._ends_at = now.ends_at
         self._voice = for_voice(self.language)
         self._platform = now.platform
@@ -81,7 +124,11 @@ class Officer(Agent):
         self._face_first = now.mode == "video"
         # The user only changed between chat, voice and video, or came back. A recorded call still begins with the words that say so.
         self._returning = resumed and not now.recorded
+        self._resumed = resumed
         self._stop = asyncio.Event()
+        self._wake = asyncio.Event()
+        self._active = time.monotonic()
+        self._nudges = 0
         self._face = face
         self._enter = enter
         self._leaving = False
@@ -120,8 +167,25 @@ class Officer(Agent):
 
     @function_tool
     async def get_current_step(self) -> dict[str, Any]:
-        """Which step is open on the user's screen, what to do there, and what was wrong with the last attempt."""
+        """How far the user is: what is done, what is next and whether its interface is open, what the user does in it, and what was wrong with the last attempt."""
         return await self._use("get_current_step")
+
+    @function_tool
+    async def open_step(self, step: StepName, document: str | None = None, country: str | None = None) -> dict[str, Any]:
+        """Open the interface of the step that is next on the user's screen. Only there can the user do the step. It closes by itself when the step is done.
+
+        Args:
+            step: the step that is next, as you were told it
+            document: only for DOCUMENT_SELECTION: the kind of document the user named, one of the accepted kinds
+            country: only for DOCUMENT_SELECTION: the country that issued it, as two capital letters, for example IR, AF, TR, DE
+        """
+        said = {"document": (document or "").strip().upper().replace(" ", "_"), "country": (country or "").strip().upper()}
+        return await self._use("open_step", step=step, **{name: value for name, value in said.items() if (_KIND if name == "document" else _COUNTRY).fullmatch(value)})
+
+    @function_tool
+    async def close_step(self) -> dict[str, Any]:
+        """Take the open interface off the user's screen, because they want to pause or ask something first. What they have done is kept."""
+        return await self._use("close_step")
 
     @function_tool
     async def explain(self, topic: Topic) -> str:
@@ -149,15 +213,42 @@ class Officer(Agent):
         self._stop.set()
         raise StopResponse
 
-    # ---- The screen
+    # ---- The course of the verification
+
+    def look(self) -> None:
+        """Something has changed at the API. The officer does not wait for its next look."""
+        self._wake.set()
+
+    async def _pause(self) -> bool:
+        """Until something has changed, and never longer than until the next look. True: the call is to end."""
+        waits = [asyncio.ensure_future(event.wait()) for event in (self._stop, self._wake)]
+        try:
+            await asyncio.wait(waits, timeout=LOOK_EVERY, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+        self._wake.clear()
+        return self._stop.is_set()
+
+    def _quiet(self, session: AgentSession[None]) -> bool:
+        return session.agent_state not in ("thinking", "speaking") and session.user_state != "speaking" and time.monotonic() - self._active >= (QUIET_IN_CHAT if self.chat else QUIET)
 
     async def attend(self, session: AgentSession[None]) -> EndReason | None:
         """From the opening to the end of the call. None: the API has already ended it."""
         stage = Stage(self._api, session, self._face, self._enter, lambda: self._again(session))
+
+        def active(_: object) -> None:
+            self._active = time.monotonic()
+
+        events: tuple[Literal["agent_state_changed", "user_state_changed", "conversation_item_added"], ...] = ("agent_state_changed", "user_state_changed", "conversation_item_added")
+        for event in events:
+            session.on(event, active)
         try:
             return await self._watch(session, stage)
         finally:
             self._leaving = True
+            for event in events:
+                session.off(event, active)
             await stage.close()
 
     async def _await_face(self, session: AgentSession[None], stage: Stage) -> None:
@@ -172,7 +263,7 @@ class Officer(Agent):
             while asked or clock.time() < last_chance:
                 with contextlib.suppress(httpx.HTTPError):
                     now = await self._api.situation()
-                    self._seen = now.step
+                    self._now = now
                     stage.want(now.face)
                     if asked and now.face is None:
                         return
@@ -189,16 +280,13 @@ class Officer(Agent):
             except CallOver:
                 return None
         opening = session.say(self.line("opening"), allow_interruptions=False)
-        if self._seen:
-            session.generate_reply(instructions=f"{describe(self._seen)} Tell the user in one or two sentences what to do first.")
+        if self._now.step:
+            session.generate_reply(instructions=f"{describe(self._now)} {GO_ON if self._resumed else BEGIN}")
         misses = 0
         while True:
-            try:
-                await asyncio.wait_for(self._stop.wait(), LOOK_EVERY)
+            if await self._pause():
                 await opening
                 return await self._leave(session, "goodbye", "OFFICER")
-            except TimeoutError:
-                pass
             try:
                 now = await self._api.situation()
                 misses = 0
@@ -216,26 +304,29 @@ class Officer(Agent):
             if datetime.now(UTC) >= self._ends_at - GOODBYE_TIME:
                 await opening
                 return await self._leave(session, "time_up", "TIME_LIMIT")
+            before, self._now = self._now.step, now
+            if _matter(now.step) != _matter(before):
+                self._nudges = 0
             if now.declaration and now.declaration.id != self._read_out:
                 self._read_out = now.declaration.id
-                self._seen = now.step
                 await opening
                 session.interrupt()
                 # Word for word: a language model could change what somebody declares.
                 session.say(LINES[self.language].declaration.format(text=now.declaration.text))
-            elif now.step != self._seen:
-                moved_on = self._seen is None or now.step.type != self._seen.type
-                self._seen = now.step
+            elif _matter(now.step) != _matter(before):
                 await opening
-                # Whatever is being said is about a screen that is gone.
+                # Whatever is being said is about something that is over.
                 session.interrupt()
-                session.generate_reply(instructions=f"{describe(now.step)} " + ("The user has just moved on to it. Say so and what to do, in one or two sentences." if moved_on else "Tell the user kindly what to do differently, in one or two sentences."))
+                session.generate_reply(instructions=f"{describe(now)} {_turn(before, now)}")
+            elif not now.step.shown and self._nudges < MAX_NUDGES and self._quiet(session):
+                self._nudges += 1
+                session.generate_reply(instructions=f"{describe(now)} {NUDGE}")
 
     def _again(self, session: AgentSession[None]) -> None:
         """The face went away in the middle of a sentence, and the rest of the sentence with it."""
-        if self._seen and not self._leaving:
+        if self._now.step and not self._leaving:
             session.interrupt()
-            session.generate_reply(instructions=f"{describe(self._seen)} The sound was gone for a moment. Continue in one or two sentences where you were, without mentioning a technical reason.")
+            session.generate_reply(instructions=f"{describe(self._now)} The sound was gone for a moment. Continue in one or two sentences where you were, without mentioning a technical reason.")
 
     async def _leave(self, session: AgentSession[None], line: Literal["finished", "time_up", "goodbye"], reason: EndReason) -> EndReason:
         self._leaving = True

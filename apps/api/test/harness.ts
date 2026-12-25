@@ -46,6 +46,12 @@ export class FakeRooms implements CallRooms {
   async userToken(room: string, typed: boolean): Promise<string> {
     return `${typed ? "write" : "join"}-${room}`;
   }
+  /** The rooms that were told that something has changed, in order. */
+  readonly told: string[] = [];
+  async tell(room: string): Promise<void> {
+    if (this.down) throw new Error("down");
+    this.told.push(room);
+  }
   readonly faces = new Set<string>();
   async close(room: string): Promise<void> {
     this.briefs.delete(room);

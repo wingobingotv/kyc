@@ -168,7 +168,7 @@ paths:
       summary: Everything the current screen needs
       security: [{ userSession: [] }]
       description: >-
-        `reading` holds what was read from the document while the details are being confirmed. `current_step.checking` is true while a declaration is being checked; ask again every few seconds. With `current_step.alternative` the step can be left to a person.
+        `reading` holds what was read from the document while the details are being confirmed. `current_step.checking` is true while a declaration is being checked; ask again every few seconds. With `current_step.alternative` the step can be left to a person. During a session with the AI officer the page shows the interface of the step only while `current_step.opened` is true, which the officer sets; `current_step.suggested` (`type`, `country`, either may be null) is what the user told the officer about the document, to fill in for them to confirm.
         `call` is null when the case has no AI assistant. Otherwise: `start` (chat, voice or video: what the platform asked for), `modes` (everything the user may change to, each with `recording`, the terms of what is recorded of it, or null),
         `ready` (false until the privacy notice has been accepted), `agreed` (the user has agreed to `start`, so the page starts it without another question) and `weak_network_seconds`.
       responses: { "200": { description: "Case, steps and current step" }, default: { $ref: "#/components/responses/Error" } }
@@ -291,9 +291,9 @@ paths:
       responses: { "204": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
   /officer/tools:
     post:
-      summary: The only four things the language model can do. None of them changes a step or the case. Every use is audited
+      summary: The only things the language model can do. It can show the interface of the step that is next on the user's screen and take it away; nothing here finishes or changes a step or the case. Every use is audited
       security: [{ officerCall: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [tool], properties: { tool: { type: string, enum: [get_current_step, explain, request_human_support, end_call] }, topic: { type: string, enum: [why, documents, privacy, face_check, duration, result, decline, safety], description: "Required for `explain`, otherwise not allowed" }, kind: { type: string, enum: [HELP, HUMAN_ALTERNATIVE, PRIVATE_CONCERN], description: "Required for `request_human_support`, otherwise not allowed" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [tool], properties: { tool: { type: string, enum: [get_current_step, open_step, close_step, explain, request_human_support, end_call] }, topic: { type: string, enum: [why, documents, privacy, face_check, duration, result, decline, safety], description: "Required for `explain`, otherwise not allowed" }, kind: { type: string, enum: [HELP, HUMAN_ALTERNATIVE, PRIVATE_CONCERN], description: "Required for `request_human_support`, otherwise not allowed" }, step: { type: string, description: "Required for `open_step`, otherwise not allowed: the step whose interface the officer opens on the user's screen. Only the step that is next opens" }, document: { type: string, description: "Only for `open_step`: the kind of document the user named, shown for them to confirm" }, country: { type: string, pattern: "^[A-Z]{2}$", description: "Only for `open_step`: the country the user named" } } } } } }
       responses: { "200": { description: Result for the model }, default: { $ref: "#/components/responses/Error" } }
   /officer/transcript:
     post:
@@ -689,7 +689,7 @@ components:
         reason_code: { $ref: "#/components/schemas/Code" }
         workflow_id: { type: string, maxLength: 64 }
         language: { $ref: "#/components/schemas/Language" }
-        call_mode: { type: string, enum: [video, voice, chat, hybrid, guided], default: guided, description: "The others give the user an AI assistant beside the steps on the screen, and say how it starts by itself: in a typed chat, a voice call, or a video call in which the officer has a face. `hybrid` starts as the platform's settings say, by voice or with the face. The user may change to any other way that is switched on for the platform. The one asked for has to be switched on too, otherwise the answer is 422 WORKFLOW_UNSUPPORTED" }
+        call_mode: { type: string, enum: [video, voice, chat, hybrid, guided], default: guided, description: "The others give the user an AI assistant that leads the verification and opens each step's interface on the screen, and say how it starts by itself: in a typed chat, a voice call, or a video call in which the officer has a face. `hybrid` starts as the platform's settings say, by voice or with the face. The user may change to any other way that is switched on for the platform. The one asked for has to be switched on too, otherwise the answer is 422 WORKFLOW_UNSUPPORTED" }
         priority: { type: string, enum: [LOW, NORMAL, HIGH], default: NORMAL }
         record_calls: { type: boolean, default: true, description: "False keeps recording out of this case, whatever the platform's settings say. True does not switch it on: the settings decide, and then the user" }
         video_declaration: { type: boolean, description: "Whether this case needs the spoken declaration. Left out: as the workflow says, otherwise as the platform's settings say" }

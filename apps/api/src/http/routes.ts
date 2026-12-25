@@ -7,7 +7,7 @@ import type { DocumentDetails } from "../domain/document.js";
 import type { AdminRole } from "../gen/client.js";
 import { OFFICER_TOOLS, SUPPORT_KINDS, TOPICS } from "../domain/officer.js";
 import { FACT_NAME, RULE_MODES, type RuleDefinition } from "../domain/rules.js";
-import { OPEN_STATUSES } from "../domain/workflow.js";
+import { OPEN_STATUSES, STEP_TYPES } from "../domain/workflow.js";
 import { addNote, handleSupport, MAY, redeliver, reviewView, signIn, signOut } from "../services/admins.js";
 import * as calls from "../services/calls.js";
 import { cancelCase, caseView, createCase, decide, extendCase, loadCase, requestResubmission, SESSION_MODES, statusView, type CreateCaseInput, type SessionMode } from "../services/cases.js";
@@ -426,6 +426,9 @@ export function routes(app: App): RouteSpec[] {
         tool: Joi.string().valid(...OFFICER_TOOLS).required(),
         topic: Joi.string().valid(...TOPICS).when("tool", { is: "explain", then: Joi.required(), otherwise: Joi.forbidden() }),
         kind: Joi.string().valid(...SUPPORT_KINDS).when("tool", { is: "request_human_support", then: Joi.required(), otherwise: Joi.forbidden() }),
+        step: Joi.string().valid(...STEP_TYPES).when("tool", { is: "open_step", then: Joi.required(), otherwise: Joi.forbidden() }),
+        document: code.when("tool", { is: "open_step", otherwise: Joi.forbidden() }),
+        country: Joi.string().pattern(/^[A-Z]{2}$/).when("tool", { is: "open_step", otherwise: Joi.forbidden() }),
       }),
       handler: async ({ caller, body }) => ({ status: 200, body: await calls.useTool(app, officerOf(caller), body) }),
     }),

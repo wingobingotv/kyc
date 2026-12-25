@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { Platform } from "@kyc/platform-simulator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OFFICER_TOOLS, PROBLEM_GUIDE, SUPPORT_KINDS, TOPICS } from "../src/domain/officer.js";
-import { canTransition, OPEN_STATUSES, type CaseStatus } from "../src/domain/workflow.js";
+import { canTransition, OPEN_STATUSES, STEP_TYPES, type CaseStatus } from "../src/domain/workflow.js";
 import { routes } from "../src/http/routes.js";
 import { endStaleCalls } from "../src/services/calls.js";
 import { setCallSettings } from "../src/services/tenants.js";
@@ -169,10 +169,14 @@ describe("what the officer can do", () => {
       const officer = newest();
       const snapshot = await before();
       for (const tool of OFFICER_TOOLS) {
-        const inputs: object[] = tool === "explain" ? TOPICS.map((topic) => ({ topic })) : tool === "request_human_support" ? SUPPORT_KINDS.map((kind) => ({ kind })) : [{}];
+        const inputs: object[] = tool === "explain" ? TOPICS.map((topic) => ({ topic })) : tool === "request_human_support" ? SUPPORT_KINDS.map((kind) => ({ kind }))
+          // It may show the interface of any step it names, with any document: only the one that is next ever opens, and opening it finishes nothing.
+          : tool === "open_step" ? STEP_TYPES.flatMap((name) => [{ step: name }, { step: name, document: "PASSPORT", country: "IR" }]) : [{}];
         for (const input of inputs) expect((await officer.tool(tool, input)).status).toBe(200);
       }
-      for (const forged of ["approve", "submit_verification_case", "complete_step", "skip_step"]) expect((await officer.tool(forged)).status).toBe(400);
+      for (const forged of ["approve", "submit_verification_case", "complete_step", "skip_step", "choose_document"]) expect((await officer.tool(forged)).status).toBe(400);
+      expect((await officer.tool("open_step", { step: "APPROVED" })).status).toBe(400);
+      expect((await officer.tool("close_step", { step: step.type })).status).toBe(400);
       expect((await officer.tool("get_current_step", { status: "PASSED" })).status).toBe(400);
       expect(await before()).toEqual(snapshot);
       w.advance(61_000);
@@ -188,6 +192,53 @@ describe("what the officer can do", () => {
     for (const from of all) for (const to of all) expect(canTransition(from, to, "officer")).toBe(false);
   });
 
+  it("opens the interface of the step that is next, and closes it again", async () => {
+    const person = await begin("conducts", "DOCUMENT_SELECTION");
+    const onScreen = async (): Promise<{ id: string; type: string; opened: boolean; suggested: object | null }> => (await person.get("/v1/me/verification")).body.current_step;
+    expect(await onScreen()).toMatchObject({ type: "DOCUMENT_SELECTION", opened: false, suggested: null });
+    await start(person);
+    const officer = newest();
+    expect((await officer.call("GET", "/v1/officer/call")).body).toMatchObject({
+      step: { type: "DOCUMENT_SELECTION", shown: false, before: expect.stringContaining("which country") }, done: ["DEVICE_CHECK"],
+      ahead: ["DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "VIDEO_DECLARATION"], document: null, accepted: ["NATIONAL_ID", "PASSPORT", "RESIDENCE_PERMIT"],
+    });
+    // It names what it opens. A step that is not next stays shut, and it is told which one is.
+    expect((await officer.tool("open_step", { step: "DOCUMENT_FRONT" })).body).toMatchObject({ opened: false, step: { type: "DOCUMENT_SELECTION", shown: false } });
+    expect((await onScreen()).opened).toBe(false);
+
+    const told = w.rooms.told.length;
+    expect((await officer.tool("open_step", { step: "DOCUMENT_SELECTION", document: "PASSPORT", country: "IR" })).body).toMatchObject({ opened: true, step: { type: "DOCUMENT_SELECTION", shown: true } });
+    // The page is told, and shows what the user said for them to confirm.
+    expect(w.rooms.told.slice(told)).toHaveLength(1);
+    expect(await onScreen()).toMatchObject({ opened: true, suggested: { type: "PASSPORT", country: "IR" } });
+    expect((await caseRow("conducts")).documents).toEqual([]);
+    // A kind that this platform does not accept is not shown.
+    await officer.tool("open_step", { step: "DOCUMENT_SELECTION", document: "DRIVING_LICENCE", country: "FR" });
+    expect((await onScreen()).suggested).toEqual({ type: null, country: "FR" });
+    expect((await officer.tool("close_step")).body).toEqual({ closed: true });
+    expect(await onScreen()).toMatchObject({ opened: false, suggested: null });
+
+    // The user does the step, in the interface. It closes by itself, and the officer is told at once.
+    await officer.tool("open_step", { step: "DOCUMENT_SELECTION" });
+    const before = w.rooms.told.length;
+    expect((await person.post(`/v1/me/steps/${(await onScreen()).id}/document`, { country: "IR", type: "PASSPORT" })).status).toBe(204);
+    expect(w.rooms.told.slice(before)).toHaveLength(1);
+    expect(await onScreen()).toMatchObject({ type: "DOCUMENT_FRONT", opened: false });
+    expect((await officer.call("GET", "/v1/officer/call")).body).toMatchObject({ step: { type: "DOCUMENT_FRONT", shown: false }, done: ["DEVICE_CHECK", "DOCUMENT_SELECTION"], document: { type: "PASSPORT", country: "IR" } });
+    // A passport has no back, so none is ahead.
+    expect((await officer.tool("get_current_step")).body.ahead).toEqual(["DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "VIDEO_DECLARATION"]);
+
+    // What is open stays open when the user changes between chat and voice.
+    await officer.tool("open_step", { step: "DOCUMENT_FRONT" });
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "chat", "voice"] });
+    expect((await person.post("/v1/me/call", { consent: true, language: "fa-IR", mode: "chat" })).status).toBe(201);
+    expect(await onScreen()).toMatchObject({ type: "DOCUMENT_FRONT", opened: true });
+    expect((await newest().call("GET", "/v1/officer/call")).body.step.shown).toBe(true);
+    // Without a session nothing is open: the page then shows the steps by itself.
+    await person.post("/v1/me/call/end");
+    expect((await onScreen()).opened).toBe(false);
+    await setCallSettings(w.app, "alpha", { modes: ["guided", "voice"] });
+  });
   it("learns the step and what to improve, and nothing about the person", async () => {
     const person = await begin("quietly");
     await start(person);
@@ -224,8 +275,10 @@ describe("what the officer can do", () => {
     await officer.tool("explain", { topic: "privacy" });
     await officer.tool("request_human_support", { kind: "PRIVATE_CONCERN" });
     const { id } = await caseRow("audit");
+    await officer.tool("open_step", { step: "DOCUMENT_FRONT" });
+    await officer.tool("close_step");
     const rows = await w.read((tx) => tx.auditEvent.findMany({ where: { caseId: id, action: "officer.tool" }, orderBy: { seq: "asc" } }));
-    expect(rows.map((r) => [r.actorType, r.data])).toEqual([["officer", { tool: "explain", topic: "privacy" }], ["officer", { tool: "request_human_support" }]]);
+    expect(rows.map((r) => [r.actorType, r.data])).toEqual([["officer", { tool: "explain", topic: "privacy" }], ["officer", { tool: "request_human_support" }], ["officer", { tool: "open_step", step: "DOCUMENT_FRONT" }], ["officer", { tool: "close_step" }]]);
   });
 });
 

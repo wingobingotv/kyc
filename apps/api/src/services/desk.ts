@@ -143,7 +143,7 @@ export async function overview(app: App, tx: Tx, me: Admin, filter: CaseFilter):
     median_seconds_to_decide: median(cases.filter((c) => c.submittedAt && c.decidedAt).map((c) => seconds(c.submittedAt!, c.decidedAt!))),
     calls: {
       ...Object.fromEntries(SESSION_MODES.map((mode) => [mode, calls.filter((c) => c.startedAt && c.mode === mode).length])) as Record<SessionMode, number>,
-      // Of calls. A chat stays open beside the steps and costs nothing by the minute.
+      // Of calls. A chat stays open for the whole verification and costs nothing by the minute.
       seconds: Math.round(calls.reduce((sum, c) => sum + (c.mode !== "chat" && c.startedAt && c.endedAt ? seconds(c.startedAt, c.endedAt) : 0), 0)), face_seconds: calls.reduce((sum, c) => sum + c.faceSeconds, 0),
       failed: calls.filter((c) => c.endReason === "PROVIDER_FAILURE").length,
     },

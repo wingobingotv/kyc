@@ -9,7 +9,7 @@ import { DeclarationStep } from "./DeclarationStep";
 import { DetailsStep } from "./DetailsStep";
 import { DeviceStep } from "./DeviceStep";
 import { DocumentStep } from "./DocumentStep";
-import { Help } from "./Help";
+import { Help, REACH } from "./Help";
 import { MovementStep } from "./MovementStep";
 import { PhotoStep } from "./PhotoStep";
 import { Frame, Screen, type StepState } from "./Screen";
@@ -53,13 +53,17 @@ export function Journey(): ReactNode {
     },
     (err: unknown) => setFailure(asFailure(err)),
   ), [api, suggest]);
-  useEffect(() => { void refresh(); }, [refresh]);
+  // While a session runs, the AI officer leads: the page shows of a step only what the officer has opened.
+  const led = call.phase !== "off";
+  // At the start, when a session begins or ends, and when the server says through the session that something has changed.
+  const { changed } = call;
+  useEffect(() => { void refresh(); }, [refresh, led, changed]);
   // What the user was shown about recording is out of date. The next question has the new text.
   const outdated = call.note === "changed";
   useEffect(() => { if (outdated) void refresh(); }, [outdated, refresh]);
 
-  // While others are at work the page keeps itself up to date.
-  const every = view?.current_step?.checking ? 3000 : view !== null && !view.current_step && !FINAL.includes(view.status) ? 20_000 : null;
+  // While others are at work the page keeps itself up to date. What the officer opens is told at once; asking now and then is for a message that got lost.
+  const every = view?.current_step?.checking ? 3000 : view?.current_step && led ? 5000 : view !== null && !view.current_step && !FINAL.includes(view.status) ? 20_000 : null;
   useEffect(() => {
     if (!every) return;
     const timer = setInterval(() => { if (!document.hidden) void refresh(); }, every);
@@ -76,15 +80,19 @@ export function Journey(): ReactNode {
   const Step = step ? STEPS[step.type] : undefined;
   if (step && Step) {
     const state = (s: Verification["steps"][number]): StepState => (s.id === step.id ? "now" : s.done ? "done" : "next");
+    const shown = !led || step.opened;
     return (
       <Frame
-        platform={platform.name} progress={{ steps: view.steps.map(state), label: code("step", step.type) }}
-        // A session fills the place beside the step. Without one, the list of steps has it.
-        side={call.phase === "off" ? <StepList view={view} current={step.id} /> : null}
-        assistant={<Assistant call={call} offer={view.call} caseId={view.case_id} {...cameraIn(step.type)} />} beside={assistantShown(call, view.call)}
+        // The officer says how far the user is. Without a session, the bar and the list of steps do.
+        platform={platform.name} {...(led ? {} : { progress: { steps: view.steps.map(state), label: code("step", step.type) } })}
+        side={led ? null : <StepList view={view} current={step.id} />} alone={!shown}
+        assistant={<Assistant call={call} offer={view.call} caseId={view.case_id} {...cameraIn(shown ? step.type : "")} alone={!shown} opened={led && shown} />} beside={assistantShown(call, view.call)}
       >
-        <Step key={step.id} view={view} step={step} next={refresh} call={call} />
-        <Help platform={platform} />
+        {/* What the user told the officer about the document is part of the key: told again, it is filled in again. */}
+        {shown ? <Step key={`${step.id} ${step.suggested?.type ?? ""} ${step.suggested?.country ?? ""}`} view={view} step={step} next={refresh} call={call} led={led} /> : null}
+        <Help platform={platform} small={!shown} />
+        {/* Nothing is lost by it: the steps are then shown here, one after the other. */}
+        {shown ? null : <Button kind="plain" small className={REACH} onClick={call.end}>{t("privacy.without")}</Button>}
       </Frame>
     );
   }
