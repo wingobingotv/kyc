@@ -31,7 +31,8 @@ On public data, not on identity documents and not on our users. These numbers do
 
 | What | Result |
 |---|---|
-| Strangers taken for one person (LFW, 1,100 pairs) | None. The highest score was 0.28, the limit is 0.40 |
+| Strangers taken for one person (LFW, 1,100 pairs) | None. The highest score was 0.28, the limit is 0.40. None in 1,100 still allows a true rate of up to about 0.3% |
+| Photos from different pairs, all compared with each other (LFW, about 4.8 million comparisons) | 0.0347% above 0.40, about 1,700. Some may show the same person, who can be in several pairs; this was not checked |
 | One person taken for two (LFW, 1,100 pairs) | 0.55% |
 | One person, sent to a reviewer | 5.55% are below the limit for "same" |
 | Wrong words in Persian (FLEURS, 12 recordings, 276 words) | 9.1% with the Persian model, 19.6% with the general one |
