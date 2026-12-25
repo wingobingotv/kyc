@@ -65,6 +65,15 @@ describe("who gets a face", () => {
 });
 
 describe("during a call", () => {
+  it("tells the officer whether to wait for the face before the first word", async () => {
+    const first = async (user: string, mode: "voice" | "video" | "hybrid"): Promise<unknown> => (await (await start(await begin(user, mode)))("GET", "/call")).body.face_first;
+    expect([await first("f-voice", "voice"), await first("f-video", "video"), await first("f-hybrid", "hybrid")]).toEqual([false, true, false]);
+    await setCallSettings(w.app, "alpha", { hybridStartsWithVideo: true });
+    expect(await first("f-hybrid-2", "hybrid")).toBe(true);
+    const officer = await start(await begin("f-none", "video"));
+    w.app.config.faces = false;
+    expect((await officer("GET", "/call")).body.face_first).toBe(false);
+  });
   it("keeps the provider of the face out of the call's own room", async () => {
     const person = await begin("apart", "video");
     const officer = await start(person);

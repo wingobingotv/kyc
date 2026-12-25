@@ -186,7 +186,7 @@ async def _left(room: rtc.Room) -> None:
 
 
 class Stage:
-    """The officer always speaks in the call first. The voice moves to the face when the picture is there, and back when it goes."""
+    """The voice moves to the face when the picture is there, at the next pause, and back to the call when the picture goes."""
 
     def __init__(self, api: OfficerApi, session: AgentSession[None], make: Callable[[], Face] | None, enter: Enter | None, again: Callable[[], None]) -> None:
         self._api = api
@@ -197,6 +197,7 @@ class Stage:
         self._last = 0
         self._showing: asyncio.Task[None] | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        self._settled = asyncio.Event()
 
     def want(self, face: Showing | None) -> None:
         """What the API says should be seen now. Asked again and again; only a change does something."""
@@ -205,6 +206,7 @@ class Stage:
         elif face.number > self._last:
             self._drop()
             self._last = face.number
+            self._settled.clear()
             self._showing = asyncio.create_task(self._show(face))
             self._tasks.add(self._showing)
             self._showing.add_done_callback(self._tasks.discard)
@@ -213,6 +215,12 @@ class Stage:
         if self._showing:
             self._showing.cancel()
             self._showing = None
+
+    async def settled(self, within: float) -> bool:
+        """Whether it is known now if the face speaks: it does, or it has failed. Waits for that a little."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._settled.wait(), within)
+        return self._settled.is_set()
 
     async def close(self) -> None:
         self._drop()
@@ -244,6 +252,7 @@ class Stage:
                     # Moving it in the middle of a sentence would cut the sentence.
                     await self._pause()
                     home = self._move(sound)
+                    self._settled.set()
                     await asyncio.wait(ends, return_when=asyncio.FIRST_COMPLETED)
             except TimeoutError:
                 reason = "TIME_LIMIT"
@@ -260,6 +269,7 @@ class Stage:
         finally:
             if self._showing is asyncio.current_task():
                 self._showing = None
+                self._settled.set()
             if home:
                 cut = self._session.current_speech is not None
                 self._session.output.replace_audio_tail(home)

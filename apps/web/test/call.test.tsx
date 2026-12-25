@@ -161,6 +161,17 @@ const face = async (): Promise<{ room: FakeRoom; picture: ReturnType<typeof trac
 };
 const buttons = (): string[] => [...page.querySelectorAll("button")].map((b) => b.textContent!);
 
+it("does not claim to listen while a call that begins with a face waits for it", async () => {
+  offer = { ...OFFER, from_start: true };
+  await begin();
+  const [voice, room] = FakeRoom.all as [FakeRoom, FakeRoom];
+  act(() => voice.join());
+  expect(page.textContent).toContain("Connecting…");
+  expect(page.textContent).not.toContain("The assistant is listening");
+  act(() => room.emit("trackSubscribed", track("video"), {}, { identity: "face" }));
+  expect(call.video).toBe("on");
+  expect(page.textContent).toContain("The assistant is listening");
+});
 it("shows the face from its own room, at the officer's first pause", async () => {
   offer = OFFER;
   await begin();
@@ -173,6 +184,9 @@ it("shows the face from its own room, at the officer's first pause", async () =>
   act(() => room.emit("trackSubscribed", picture, {}, { identity: "face" }));
   expect(call.video).toBe("starting");
   expect(page.querySelector("video")).toBeNull();
+  // Another sentence follows, and it may still be said in the call.
+  saying("thinking");
+  expect(call.video).toBe("starting");
   saying("listening");
   expect(call.video).toBe("on");
   expect(picture.attach).toHaveBeenCalledWith(page.querySelector("video"));

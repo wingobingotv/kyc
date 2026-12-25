@@ -29,6 +29,8 @@ RATE = 24000
 @pytest.fixture(autouse=True)
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(officer_module, "LOOK_EVERY", 0.02)
+    monkeypatch.setattr(officer_module, "LOOK_FOR_FACE_EVERY", 0.02)
+    monkeypatch.setattr(officer_module, "FACE_ASKED_WITHIN", 0.3)
     monkeypatch.setattr(module, "APPEARS_WITHIN", 1.0)
 
 
@@ -302,6 +304,44 @@ async def test_the_log_says_why_the_service_refused(refusal: str, shown: str, ca
 
 
 # ---- When the voice moves
+
+
+async def test_a_call_that_begins_with_a_face_has_its_first_word_from_the_face() -> None:
+    kyc, mask = Kyc(), Mask()
+    kyc.face_first = True
+    async with scene(kyc, lambda: mask) as on:
+        # The page asks for the face a moment after it has joined.
+        await asyncio.sleep(0.1)
+        assert said(on.session) == [] and not on.session.input.audio_enabled
+        kyc.show()
+        await until(lambda: mask.speaker.sentences == 2)
+        assert said(on.session)[0].startswith(LINES["fa"].opening[:4]) and on.session.input.audio_enabled
+        assert on.call.sentences == 0 and not on.call.length
+    assert kyc.face_ended == []
+
+
+@pytest.mark.parametrize("why", ["never asked for", "never appears", "taken away"])
+async def test_it_does_not_wait_for_ever(why: str) -> None:
+    kyc, mask = Kyc(), Mask()
+    kyc.face_first, mask.appears = True, False
+    if why != "never asked for":
+        kyc.show()
+    async with scene(kyc, lambda: mask) as on:
+        if why == "taken away":
+            await until(lambda: mask.ticket is not None)
+            kyc.face = None
+        await until(lambda: on.call.sentences == 2)
+        assert on.session.input.audio_enabled and mask.speaker.sentences == 0
+        assert not on.attending.done()
+
+
+async def test_the_wait_ends_with_the_call() -> None:
+    kyc = Kyc()
+    kyc.face_first = True
+    async with scene(kyc, lambda: Mask()) as on:
+        kyc.over = True
+        assert await on.attending is None
+        assert said(on.session) == []
 
 
 async def test_it_begins_in_the_call_and_moves_between_two_sentences() -> None:

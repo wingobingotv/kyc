@@ -33,6 +33,7 @@ class Kyc:
         self.ends_at = datetime.now(UTC) + timedelta(minutes=20)
         self.over = False
         self.face: dict[str, Any] | None = None
+        self.face_first = False
         self.face_ended: list[dict[str, Any]] = []
         self.down = False
         self.used: list[dict[str, str]] = []
@@ -48,7 +49,7 @@ class Kyc:
         if self.over or request.headers["authorization"] != "Bearer secret":
             return httpx.Response(401, json={"error": {"code": "SESSION_EXPIRED"}})
         if request.url.path == "/v1/officer/call":
-            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "declaration": self.declaration, "recorded": self.recorded, "transcript": self.recorded})
+            return httpx.Response(200, json={"language": "fa-IR", "platform": "WingoBingo", "ends_at": self.ends_at.isoformat().replace("+00:00", "Z"), "open": bool(self.step), "step": self.step, "steps_left": 4, "face": self.face, "face_first": self.face_first, "declaration": self.declaration, "recorded": self.recorded, "transcript": self.recorded})
         if request.url.path == "/v1/officer/face":
             return httpx.Response(200, json={"number": 1, "room": "call_1_face_1", "url": "wss://rtc.test", "officer_token": "officer-ticket", "provider_token": "provider-ticket"})
         if request.url.path == "/v1/officer/setup":

@@ -1,6 +1,7 @@
 """The officer: four tools, a watch on the screen, and sometimes a face."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterable, Callable
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,10 @@ from .text import LINES, for_model, for_voice, short
 log = logging.getLogger("kyc_officer")
 
 LOOK_EVERY = 1.5
+# While the user waits for the face, each second counts.
+LOOK_FOR_FACE_EVERY = 0.3
+# The user's page asks for the face as soon as it is in the call. If it has not by then, the officer begins by voice.
+FACE_ASKED_WITHIN = 5.0
 # The API shuts the officer out at the limit, so the goodbye has to be over by then.
 GOODBYE_TIME = timedelta(seconds=20)
 # About half a minute without the API. By then the officer no longer knows what is on the screen.
@@ -43,6 +48,7 @@ class Officer(Agent):
         self._voice = for_voice(self.language)
         self._platform = now.platform
         self._recorded = now.recorded
+        self._face_first = now.face_first
         self._stop = asyncio.Event()
         self._face = face
         self._enter = enter
@@ -120,8 +126,34 @@ class Officer(Agent):
             self._leaving = True
             await stage.close()
 
+    async def _await_face(self, session: AgentSession[None], stage: Stage) -> None:
+        """A voice without its face, and then a face whose voice comes from elsewhere, looks broken. So the first word waits.
+
+        It never waits for long: the stage gives up a face that does not appear, and the officer then begins by voice."""
+        # Otherwise a "hello?" would be answered in the call, before the opening.
+        session.input.set_audio_enabled(False)
+        try:
+            clock = asyncio.get_running_loop()
+            asked, last_chance = False, clock.time() + FACE_ASKED_WITHIN
+            while asked or clock.time() < last_chance:
+                with contextlib.suppress(httpx.HTTPError):
+                    now = await self._api.situation()
+                    self._seen = now.step
+                    stage.want(now.face)
+                    if asked and now.face is None:
+                        return
+                    asked = asked or now.face is not None
+                if await stage.settled(LOOK_FOR_FACE_EVERY):
+                    return
+        finally:
+            session.input.set_audio_enabled(True)
+
     async def _watch(self, session: AgentSession[None], stage: Stage) -> EndReason | None:
-        # The first look at the screen comes while this is still being said, so that a face can get ready meanwhile.
+        if self._face_first:
+            try:
+                await self._await_face(session, stage)
+            except CallOver:
+                return None
         opening = session.say(self.line("opening"), allow_interruptions=False)
         if self._seen:
             session.generate_reply(instructions=f"{describe(self._seen)} Tell the user in one or two sentences what to do first.")

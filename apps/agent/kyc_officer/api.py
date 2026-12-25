@@ -58,6 +58,8 @@ class Situation:
     # What the user agreed to before the call.
     recorded: bool
     transcript: bool
+    # The call begins with a face, so the first word waits for it.
+    face_first: bool
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,7 @@ class OfficerApi:
             declaration=Sentence(declaration["id"], declaration["text"]) if declaration else None,
             recorded=found["recorded"],
             transcript=found["transcript"],
+            face_first=found["face_first"],
         )
 
     async def setup(self) -> Setup:

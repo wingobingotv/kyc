@@ -6,6 +6,7 @@
 
 - **The assistant can have a face.** The voice call of Phase 2 stays as it was; a moving picture joins it and leaves it.
 - **Three kinds of call** besides none: `voice`, `video` (a face from the start) and `hybrid` (the user switches). Switching restarts nothing and never touches a step.
+- **A call that begins with a face begins with it.** The assistant waits for the picture, up to about 15 seconds, before its first word, and hears nothing until then. If no picture comes, it begins by voice.
 - **Voice is always the way back.** When the face fails, never appears, falls silent, stutters on a weak connection or has used up its minutes, the assistant goes on by voice in the same call and repeats what was cut off.
 - **Lips and voice** come from the same source: the picture service gets the sound and sends both back together. That works the same with Azure and with ElevenLabs.
 - **The user's camera has priority.** While a photo is taken, the assistant is a small picture.

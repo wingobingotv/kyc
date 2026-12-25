@@ -204,10 +204,12 @@ async function situation(app: App, tx: Tx, tenant: Tenant, call: Call): Promise<
 
 /** Asked every second or two during a call. The screen is the user's, so this is how the officer sees what happened there. */
 export async function officerView(app: App, { call, tenant }: OfficerContext): Promise<object> {
-  const { now, settings } = await forTenant(app, tenant.id, async (tx) => ({ now: await situation(app, tx, tenant, call), settings: await callSettings(tx, tenant.id) }));
+  const { now, settings, mode } = await forTenant(app, tenant.id, async (tx) => ({
+    now: await situation(app, tx, tenant, call), settings: await callSettings(tx, tenant.id), mode: await tx.case.findFirstOrThrow({ where: { id: call.caseId }, select: { callMode: true } }),
+  }));
   const face = call.faceSince ? { number: call.faceNumber, ends_at: new Date(call.faceSince.getTime() + (settings.videoMinutes * 60 - call.faceSeconds) * 1000).toISOString() } : null;
   const recording = await recordingOf(app, call);
-  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face };
+  return { language: call.language, platform: tenant.name, ends_at: call.expiresAt.toISOString(), recorded: recording !== null, transcript: recording?.transcript ?? false, ...now, face, face_first: videoOffer(app, settings, mode)?.from_start ?? false };
 }
 
 /** Asked once, before the first word: who speaks, with which voice and through which services. Holds no key and nothing about the user. */

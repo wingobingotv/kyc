@@ -167,7 +167,7 @@ export function useCall(): Call {
           if (track.kind === Track.Kind.Audio) return play(call, track);
           face.picture = track;
           // While the officer still speaks in the call, the lips would not move. The voice comes over at the next pause.
-          setState((s) => (s.officer === "speaking" ? s : { ...s, video: "on", picture: track }));
+          setState((s) => (s.officer === "listening" ? { ...s, video: "on", picture: track } : s));
         })
         .on(RoomEvent.TrackUnsubscribed, (track) => { for (const element of track.detach()) if (track.kind === Track.Kind.Audio) element.remove(); })
         .on(RoomEvent.ActiveSpeakersChanged, (speakers) => { if (speakers.length) reveal(); })
@@ -223,7 +223,8 @@ export function useCall(): Call {
           const now = changed["lk.agent.state"];
           if (now !== "listening" && now !== "thinking" && now !== "speaking") return;
           change({ officer: now });
-          if (now !== "speaking" && call.face?.picture) change({ video: "on", picture: call.face.picture });
+          // `thinking` too comes before a sentence that may still be said in the call.
+          if (now === "listening" && call.face?.picture) change({ video: "on", picture: call.face.picture });
         })
         // The officer left, or the room was closed. Which of the two makes no difference to the user.
         .on(RoomEvent.ParticipantDisconnected, () => { if (alive()) close("ended"); })

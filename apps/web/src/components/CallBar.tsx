@@ -58,13 +58,15 @@ export function CallBar({ call, offered, video, recording, camera }: CallBarProp
   const live = call.phase === "live";
   const speaking = live && call.officer === "speaking";
   const small = camera && call.video === "on";
+  // It waits for its face before the first word and does not hear the user yet.
+  const waiting = !live || (video?.from_start === true && call.video === "starting" && call.officer === "listening" && !call.caption);
   return (
     <section aria-label={title} className={`sticky top-2 z-10 rounded-2xl border border-main bg-card p-4 shadow-lg ${small ? "grid grid-cols-[5.5rem_1fr] items-start gap-3" : "grid gap-3"}`}>
       {call.picture ? <Picture track={call.picture} label={t("video.label")} small={small} /> : null}
       <div className="grid min-w-0 gap-3">
         <div className="flex items-center gap-3">
           {call.picture ? null : <Waves moving={speaking} />}
-          <p className="min-w-0 flex-1 font-semibold">{t(live ? `call.${call.officer}` : "call.connecting")}</p>
+          <p className="min-w-0 flex-1 font-semibold">{t(waiting ? "call.connecting" : `call.${call.officer}`)}</p>
           {call.recording === "on" ? <span className="inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold text-bad"><span aria-hidden className="size-2.5 rounded-full bg-bad" />{t("record.on")}</span> : null}
           <Signal state={call.connection} label={t(`connection.${call.connection}`)} />
         </div>
