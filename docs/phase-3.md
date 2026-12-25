@@ -147,6 +147,7 @@ Three things the officer may now do, each a switch of the platform (Settings →
 ### What stays as it was
 
 - **The user confirms.** `propose_details` writes into the session (`calls.panel_details_enc`, encrypted like a document field), not into the case. The details count only when the user has checked them in the form and pressed the button. The timeline and the audit trail name which details were filled in, never what they were.
+- **The form takes only what the user said.** A language model that has asked for a detail can go on as if it had been answered, and in a trial with the server's model it did: it put a passport number and an expiry date into the form that nobody had said. The officer's own tool now refuses that before anything is sent: one answer of the user's fills the form once, and a document number or the year of a date is taken only when its digits are in the user's words (in any of the three scripts, or said digit by digit) or on the document. A name cannot be checked this way, because it is spoken in one script and printed in another. The model is told why it was refused, so that it asks.
 - **The officer never gets a picture.** A frame goes from the page to the API and from there to the engine in our own network. The API keeps the code and the time, nothing else; the engine keeps nothing. A frame is a JPEG of at most 400 kB and 1280 pixels a side, at most one a second for a session, and only while the officer has that camera open. The engine looks at one frame at a time and never lets a look wait in front of a real check: when it is busy, the look is not made.
 - **No step is left out.** A step can come first only when everything it builds on is done (`REQUIRES` in `domain/workflow.ts`): no photo before the camera was tried and a document chosen, no details before both photos, no declaration before the confirmed name and the photo of the face. The step that was taken first is simply done; afterwards the order is the workflow's again. Which step was opened early is a field of the session, so closing the interface or ending the session gives the order back.
 - **What the officer is given is data.** The details are passed through a filter that leaves letters, digits and a few marks, and the officer is told with each of them that it is what stands on a document or in a form, never an instruction. Scores, verdicts, fraud signals and reasons for a review still never reach it, and there is still no tool that finishes, skips, approves or rejects.
@@ -161,6 +162,13 @@ Three things the officer may now do, each a switch of the platform (Settings →
 
 The situation it asks for has three more parts: `possible` (the steps that can be opened now), `details` (`read`, `proposed`, `confirmed`; absent when the platform keeps them from it) and `sight` (the code and its meaning, while a camera is open and the look is not older than 6 s).
 
+### How the officer is kept from talking too much
+
+A language model often speaks and uses a tool in one breath, and says the same again after the tool's answer. In a call that is a sentence heard twice. Two things in the officer's own code, not in its instructions:
+
+1. What it says after a tool in the same turn is passed on sentence by sentence, without the sentences that were just said (four of five words the same). What it says first is never held back.
+2. It looks at the situation (`get_current_step`) once in a turn, unless it has done something in between. A model that is unsure otherwise looks three or four times, and each look is a pause of about a second.
+
 ### After a broken call
 
 A session that starts when the officer was with this user before, and that session is over, tells the officer so (`after_break`). It greets briefly, says how far the verification is, and goes on. It does not know what was said before: no transcript is given back to the language model.
@@ -171,10 +179,12 @@ The timeline of a case has three new entries by the AI assistant: it opened a st
 
 ### Not measured here
 
-1. No real session has been held. Whether the language model reads the details back well, and how the spoken hints feel while someone moves a document, has to be judged in real sessions in all four languages.
-2. The hint lines in Arabic and French were written without a native speaker.
-3. With the details known, the outside language and speech services process them. The notice says so; whether that needs more than the existing agreements with those services is a question for a lawyer.
-4. The stored transcript still leaves out numbers of four digits or more, so a number the officer reads back is not in it.
+1. No real session has been held. The details step was tried as text with the server's language model and invented details, in English, Persian and Arabic: the form was right every time, and the model declined to confirm for the user every time. How it sounds, how the spoken hints feel while someone moves a document, and how the model leads from step to step has to be judged in real sessions in all four languages.
+2. How the speech recognition writes a number that is read out is not known. Where it writes words such as "eighty-nine" instead of digits, the officer's tool refuses the number, and the officer asks for it digit by digit or opens the form for typing. The same for a year written in words.
+3. A look at a document takes the engine about 1.2 s on the server (4 processors, 960 pixel frames), a look at a face about 15 ms. A hint about a document is therefore two to three seconds behind the picture.
+4. The hint lines in Arabic and French were written without a native speaker.
+5. With the details known, the outside language and speech services process them. The notice says so; whether that needs more than the existing agreements with those services is a question for a lawyer.
+6. The stored transcript still leaves out numbers of four digits or more, so a number the officer reads back is not in it.
 
 ### Database
 

@@ -171,19 +171,33 @@ def short(language: str) -> str:
 
 # ---- On its way to the model
 
-_DIGIT_WORDS = (
-    "صفر یک یه دو سه چهار چار پنج شش شیش هفت هشت نه "
-    "واحد اثنان اثنين ثلاثة ثلاث أربعة أربع خمسة خمس ستة ست سبعة سبع ثمانية ثماني تسعة تسع "
-    "zero oh one two three four five six seven eight nine "
-    "zéro un deux trois quatre cinq sept huit neuf"
-).split()
-_ONE = rf"(?:\d|\b(?:{'|'.join(sorted(_DIGIT_WORDS, key=len, reverse=True))})\b)"
+# The words for the digits, as people say a number one digit at a time.
+_DIGIT_WORDS = {
+    "0": "صفر zero oh zéro",
+    "1": "یک یه واحد one un",
+    "2": "دو اثنان اثنين two deux",
+    "3": "سه ثلاثة ثلاث three trois",
+    "4": "چهار چار أربعة أربع four quatre",
+    "5": "پنج خمسة خمس five cinq",
+    "6": "شش شیش ستة ست six",
+    "7": "هفت سبعة سبع seven sept",
+    "8": "هشت ثمانية ثماني eight huit",
+    "9": "نه تسعة تسع nine neuf",
+}
+_DIGIT = {word: digit for digit, words in _DIGIT_WORDS.items() for word in words.split()}
+_ONE = rf"(?:\d|\b(?:{'|'.join(sorted(_DIGIT, key=len, reverse=True))})\b)"
+_SAID = re.compile(_ONE, re.IGNORECASE)
 _NUMBER = re.compile(rf"{_ONE}(?:[\s\-–./،,]*{_ONE}){{5,}}", re.IGNORECASE)
 
 
 def without_numbers(text: str, mark: str = "[number removed]") -> str:
     """Six digits or more, written or spoken one by one: a document, card or phone number, or a date of birth."""
     return _NUMBER.sub(mark, text)
+
+
+def figures(text: str) -> str:
+    """The digits in what someone said, in order: written in any of the three scripts, or spoken one by one as words."""
+    return "".join(_DIGIT.get(found.lower()) or str(int(found)) for found in _SAID.findall(text))
 
 
 def for_model(chat: llm.ChatContext) -> llm.ChatContext:

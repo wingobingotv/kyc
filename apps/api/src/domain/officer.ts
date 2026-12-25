@@ -81,7 +81,7 @@ export const PROBLEM_GUIDE: Record<string, string> = {
 
 /** The same step where the officer is given the details: it reads them back and takes corrections, and the user still confirms on the screen. */
 const DETAILS_GUIDE: [before: string, inside: string] = [
-  "Go through the details with the user: read back what was read from the photo, one detail at a time, and ask whether each is right. Where nothing was read, or the user corrects you, ask for it exactly as printed on the document and pass it on with propose_details. Then open the interface, so that the user can confirm.",
+  "Go through the details with the user: read back what was read from the photo, one detail at a time, and ask whether each is right. What was read is in the form already. Where nothing was read, ask for it exactly as printed on the document. Pass on every detail the user gives or corrects with propose_details at once; when they correct one part, put the whole detail together yourself. Then open the interface, so that the user can confirm.",
   "The interface shows the details, filled in with what was read and with what you passed on. The user compares every detail with the document, corrects it there if needed, and confirms with the button. Only that confirmation counts: nothing you say or pass on does.",
 ];
 
