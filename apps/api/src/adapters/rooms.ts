@@ -103,7 +103,9 @@ export function liveKitRooms(settings: LiveKitSettings): CallRooms {
       return token.toJwt();
     },
     close: (room) => rooms.deleteRoom(room),
-    openFace: async (room) => void (await rooms.createRoom({ name: room, maxParticipants: 3, ...EMPTY })),
+    // `syncStreams`: only then does the browser know that the sound and the picture belong together. Otherwise it plays each
+    // as soon as it arrives, and the lips come after the words. Firefox does not support it.
+    openFace: async (room) => void (await rooms.createRoom({ name: room, maxParticipants: 3, syncStreams: true, ...EMPTY })),
     faceToken: (room, who) => {
       const token = new AccessToken(settings.apiKey, settings.apiSecret, { identity: who, ttl: JOIN_SECONDS });
       token.addGrant({ roomJoin: true, room, canSubscribe: true, canPublish: who === "face", canPublishData: who === "face", canUpdateOwnMetadata: false });

@@ -53,6 +53,11 @@ it("reads what the recorder says about its file", async () => {
   expect(await rooms.recorder("EG_2")).toBeNull();
   expect(await rooms.isRecorded("call_1")).toBeNull();
 });
+it("keeps the lips of the face together with its voice", async () => {
+  await rooms.openFace("call_1_face_1");
+  expect(asked.at(-1)).toBe("CreateRoom");
+  expect(sent.at(-1)).toMatchObject({ name: "call_1_face_1", maxParticipants: 3, syncStreams: true });
+});
 it("lets only the provider of the face send into its own room, with the rights that LiveAvatar insists on", async () => {
   const video = async (who: FaceGuest): Promise<unknown> => (await new TokenVerifier("kyc", SECRET).verify(await rooms.faceToken("call_1_face_1", who))).video;
   const base = { roomJoin: true, room: "call_1_face_1", canSubscribe: true, canUpdateOwnMetadata: false };
