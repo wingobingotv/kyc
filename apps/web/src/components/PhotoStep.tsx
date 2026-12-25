@@ -9,7 +9,7 @@ import { useGuide } from "./guide";
 import { Problem } from "./Problem";
 import { useStep } from "./useStep";
 
-const PICTURE = "max-h-[56dvh] max-w-full rounded-2xl";
+const PICTURE = "max-h-[56dvh] max-w-full rounded-3xl";
 
 /** Take, look, confirm. The whole picture is shown, so what is sent is exactly what was seen. */
 export function PhotoStep({ view, step, next }: StepProps): ReactNode {
@@ -45,7 +45,7 @@ export function PhotoStep({ view, step, next }: StepProps): ReactNode {
           <Problem reason={step.problem} />
         </>
       )}
-      <div className="relative grid min-h-56 flex-1 place-items-center overflow-hidden rounded-2xl bg-black/90 text-white">
+      <div className="viewfinder relative grid min-h-56 flex-1 place-items-center overflow-hidden rounded-3xl text-white">
         {photo ? <img src={photo.url} alt={t("camera.preview")} className={PICTURE} /> : (
           <>
             {/* People expect to see themselves as in a mirror. The photo itself is not mirrored. */}

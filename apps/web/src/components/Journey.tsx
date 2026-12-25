@@ -4,7 +4,7 @@ import { asFailure, useApi, type ApiFailure } from "@kyc/ui/api";
 import { Button, buttonClass } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
 import type { StepProps, Verification } from "@/types";
-import { Assistant } from "./Assistant";
+import { Assistant, assistantShown } from "./Assistant";
 import { DeclarationStep } from "./DeclarationStep";
 import { DetailsStep } from "./DetailsStep";
 import { DeviceStep } from "./DeviceStep";
@@ -12,7 +12,7 @@ import { DocumentStep } from "./DocumentStep";
 import { Help } from "./Help";
 import { MovementStep } from "./MovementStep";
 import { PhotoStep } from "./PhotoStep";
-import { Frame, Screen } from "./Screen";
+import { Frame, Screen, type StepState } from "./Screen";
 import { useCall } from "./useCall";
 import { WelcomeStep } from "./WelcomeStep";
 
@@ -35,7 +35,7 @@ const FINAL = ["APPROVED", "REJECTED"];
 
 export function Journey(): ReactNode {
   const api = useApi();
-  const { t, suggest } = useI18n();
+  const { t, code, suggest } = useI18n();
   const [view, setView] = useState<Verification | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const call = useCall();
@@ -71,9 +71,14 @@ export function Journey(): ReactNode {
   const { platform, current_step: step } = view;
   const Step = step ? STEPS[step.type] : undefined;
   if (step && Step) {
+    const state = (s: Verification["steps"][number]): StepState => (s.id === step.id ? "now" : s.done ? "done" : "next");
     return (
-      <Frame platform={platform.name} progress={{ done: view.steps.filter((s) => s.done).length, total: view.steps.length }} side={<StepList view={view} current={step.id} />}>
-        <Assistant call={call} offer={view.call} caseId={view.case_id} filming={FILMING.includes(Step)} />
+      <Frame
+        platform={platform.name} progress={{ steps: view.steps.map(state), label: code("step", step.type) }}
+        // A session fills the place beside the step. Without one, the list of steps has it.
+        side={call.phase === "off" ? <StepList view={view} current={step.id} /> : null}
+        assistant={<Assistant call={call} offer={view.call} caseId={view.case_id} filming={FILMING.includes(Step)} />} beside={assistantShown(call, view.call)}
+      >
         <Step key={step.id} view={view} step={step} next={refresh} call={call} />
         <Help platform={platform} />
       </Frame>
@@ -90,9 +95,11 @@ export function Journey(): ReactNode {
     return <Screen platform={platform.name} mark="warn" title={t("again.title")} text={t("again.text")} actions={<a className={buttonClass()} href={platform.login_url}>{t("signInAt", names)}</a>} />;
   }
   return (
-    <Screen platform={platform.name} mark="wait" title={t("sent.title")} text={t("sent.text", names)} actions={<>{back(true)}<Help platform={platform} /></>}>
-      {/* The officer still says goodbye after the last step. */}
-      {call.phase === "off" ? null : <Assistant call={call} offer={null} caseId={view.case_id} filming={false} />}
+    <Screen
+      platform={platform.name} mark="wait" title={t("sent.title")} text={t("sent.text", names)} actions={<>{back(true)}<Help platform={platform} /></>}
+      // The officer still says goodbye after the last step.
+      assistant={call.phase === "off" ? null : <Assistant call={call} offer={null} caseId={view.case_id} filming={false} />} beside={call.phase !== "off"}
+    >
       <dl className="rounded-xl bg-raise px-4 py-3">
         <dt className="text-sm text-soft">{t("sent.reference")}</dt>
         <dd className="font-mono text-sm break-all"><bdi dir="ltr">{view.case_id}</bdi></dd>
@@ -102,17 +109,24 @@ export function Journey(): ReactNode {
 }
 
 function StepList({ view, current }: { view: Verification; current: string }): ReactNode {
-  const { t, code } = useI18n();
+  const { t, code, number } = useI18n();
   return (
-    <nav aria-label={t("steps")} className="grid gap-3">
+    <nav aria-label={t("steps")} className="grid gap-4">
       <h2 className="font-bold">{t("steps")}</h2>
-      <ol className="grid gap-2">
-        {view.steps.map((s) => (
-          <li key={s.id} aria-current={s.id === current ? "step" : undefined} className={`flex justify-between gap-2 rounded-xl border px-3 py-2.5 text-sm ${s.id === current ? "border-main font-semibold" : "border-line text-soft"}`}>
-            <span>{code("step", s.type)}</span>
-            <span className="whitespace-nowrap">{t(s.done ? "step.done" : s.id === current ? "step.now" : "step.next")}</span>
-          </li>
-        ))}
+      <ol className="grid">
+        {view.steps.map((s, i) => {
+          const now = s.id === current;
+          return (
+            <li key={s.id} aria-current={now ? "step" : undefined} className="relative flex gap-3 pb-5 text-sm last:pb-0">
+              {i + 1 < view.steps.length ? <span aria-hidden className={`absolute start-3 top-6 bottom-0 w-px -translate-x-1/2 rtl:translate-x-1/2 ${s.done ? "bg-main" : "bg-line"}`} /> : null}
+              <span aria-hidden className={`grid size-6 shrink-0 place-items-center rounded-full text-xs font-bold ${s.done && !now ? "bg-main text-on-main" : now ? "bg-card text-main ring-2 ring-main" : "border border-line bg-card text-soft"}`}>{s.done && !now ? "✓" : number(i + 1)}</span>
+              <span className="grid leading-tight">
+                <span className={now ? "font-semibold" : s.done ? "" : "text-soft"}>{code("step", s.type)}</span>
+                <span className={`text-xs ${now ? "text-main" : "text-soft"}`}>{t(now ? "step.now" : s.done ? "step.done" : "step.next")}</span>
+              </span>
+            </li>
+          );
+        })}
       </ol>
     </nav>
   );

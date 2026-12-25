@@ -64,7 +64,7 @@ At the prices found in Phase 0 a minute costs about $0.08 to $0.09, so a call wi
 
 A new table `call_settings` and three columns in `calls`. `tenants.call_modes` is copied and then no longer used; it stays until a later migration so that the previous version can still run.
 
-## Changed on 26 December 2026: three kinds of session (DEV-428)
+## Changed on 25 December 2026: three kinds of session (DEV-428)
 
 What is said above about `hybrid` and about switching within one call no longer holds.
 
@@ -76,6 +76,18 @@ What is said above about `hybrid` and about switching within one call no longer 
 - **A face belongs to a video call.** The "voice only" button is gone: someone who wants no face changes to a voice call. After a failure the face can be shown again.
 - **Thirty sessions a day** for one case instead of ten, because every change and every reload is one.
 - `calls.mode` is new (`chat`, `voice`, `video`). Calls made before are `video` where a face was shown.
+
+## Changed on 25 December 2026: the user’s pages (DEV-429)
+
+Only the look and the arrangement of the user's pages changed (`apps/web`). Sessions, consents, what is sent and what is recorded are as before. The shared parts of the admin (`packages/ui`) were not touched.
+
+- **On a computer the assistant stands beside the step**, in a column of its own that stays in view: the kinds of session as labelled tabs, the picture or the sign of the voice filling it, the controls over the picture, the words below. While no session runs, the list of steps stands under the assistant.
+- **On a phone it stands above the step** and can be made small: one line with the state, the time, the newest words, the microphone and the end. It becomes that line by itself while a step films, and when the page is scrolled past it.
+- **The assistant is dark in both themes**, as a call screen is, and it has a sign without a face for chat, voice and waiting.
+- **Before a first session the user reads what the assistant does and agrees**, in a window, when they did not agree with the privacy notice. Before, the same text stood above the buttons and a press was the agreement.
+- The steps are shown as a line of segments with "Step 3 of 9" and the name of the step.
+
+Checked on the development machine only as still pictures of the real page with scripted sessions, in phone and computer sizes, both themes, and English, Persian, Arabic and French. The running page is still to be looked at on the server.
 
 ## Before real users
 

@@ -79,8 +79,8 @@ export function MovementStep({ step, next }: StepProps): ReactNode {
           <p className={now.filming ? "font-semibold text-main" : "text-soft"}>{t(now.filming ? "move.now" : "move.ready")}</p>
         </div>
       ) : <Problem reason={step.problem} />}
-      <div className="relative grid min-h-56 flex-1 place-items-center overflow-hidden rounded-2xl bg-black/90 text-white">
-        <video ref={video} playsInline muted aria-label={t("camera.live")} className={`max-h-[52dvh] max-w-full -scale-x-100 rounded-2xl ${state === "ready" ? "" : "invisible"}`} />
+      <div className="viewfinder relative grid min-h-56 flex-1 place-items-center overflow-hidden rounded-3xl text-white">
+        <video ref={video} playsInline muted aria-label={t("camera.live")} className={`max-h-[52dvh] max-w-full -scale-x-100 rounded-3xl ${state === "ready" ? "" : "invisible"}`} />
         {state === "ready" ? <div aria-hidden className={`pointer-events-none absolute aspect-[3/4] h-[78%] rounded-[50%] border-4 ${now?.filming ? "border-teal-300" : "border-white/60"}`} /> : null}
         {state === "starting" ? <p role="status" className="absolute">{t("camera.starting")}</p> : null}
       </div>

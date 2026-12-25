@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useLayoutEffect, type ReactNode } from "react";
+import { act, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Assistant } from "../src/components/Assistant";
@@ -41,6 +41,8 @@ vi.mock("../src/components/camera", async (original) => ({
   ...(await original<object>()),
   useCamera: (_: string, on: boolean, open: () => Promise<MediaStream>) => {
     Object.assign(mirror, { on, open });
+    // As the real one does: the camera is given back when what showed it leaves the page.
+    useEffect(() => () => { mirror.on = false; }, []);
     return { video: { current: null }, state: on ? "ready" : "starting" };
   },
 }));
@@ -49,6 +51,8 @@ let call: Call;
 let root: Root;
 let page: HTMLElement;
 let filming = false;
+/** As wide as a computer, where the assistant stands beside the step. Otherwise a phone, where it can be made small. */
+let wide = true;
 const OFFER: CallOffer = { start: "voice", modes: [{ mode: "chat", recording: null }, { mode: "voice", recording: null }, { mode: "video", recording: null }], ready: true, agreed: false, weak_network_seconds: 8 };
 let offer: CallOffer | null = OFFER;
 const asked: string[] = [];
@@ -75,6 +79,11 @@ const press = async (name: string): Promise<void> => {
   await act(async () => found.click());
   await settle();
 };
+/** Where the assistant was not agreed to with the privacy notice, what it does is read and agreed to before its first session. */
+const first = async (kind: "Chat" | "Voice call" | "Video call"): Promise<void> => {
+  await press(kind);
+  await press(`I agree, start the ${kind.toLowerCase()}`);
+};
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -86,6 +95,8 @@ beforeEach(async () => {
   FakeRoom.all = [];
   offer = OFFER;
   filming = false;
+  wide = true;
+  vi.stubGlobal("matchMedia", () => ({ get matches() { return wide; }, addEventListener: () => undefined, removeEventListener: () => undefined }));
   Object.assign(mirror, { on: false, open: null });
   asked.length = 0;
   answer = () => Response.json({ url: "wss://rtc.test", token: "t" }, { status: 201 });
@@ -186,7 +197,7 @@ it("stops cleanly when the user hangs up while it is still connecting", async ()
 
 it("starts by itself what the platform asked for, once the user has agreed to it", async () => {
   expect(asked).toEqual([]);
-  // Not agreed yet: what the assistant does with the user's words is there to read, and a press is the agreement.
+  // Not agreed yet: it waits, and what it does with the user's words is there to read.
   expect(page.textContent).toMatch(/not a person.*outside language service.*Do not say or write numbers.*We do not record.*optional/s);
   expect(buttons()).toEqual(["Chat", "Voice call", "Video call"]);
   offer = { ...OFFER, start: "video", agreed: true };
@@ -194,6 +205,16 @@ it("starts by itself what the platform asked for, once the user has agreed to it
   await settle();
   expect(asked).toEqual([started("video", "en"), '/me/call/video {"on":true}']);
   expect(call).toMatchObject({ phase: "connecting", mode: "video" });
+});
+it("asks for the agreement before a first session, where it was not given with the privacy notice", async () => {
+  await press("Video call");
+  expect(asked).toEqual([]);
+  expect(page.querySelector("dialog")!.textContent).toMatch(/not a person.*In a video call.*Do not say or write numbers.*optional/s);
+  await press("Close");
+  expect([asked, page.querySelector("dialog")]).toEqual([[], null]);
+  await first("Video call");
+  expect(asked).toEqual([started("video", "en"), '/me/call/video {"on":true}']);
+  expect(page.querySelector("dialog")).toBeNull();
 });
 it("does not come back by itself after the user has sent it away", async () => {
   offer = { ...OFFER, agreed: true };
@@ -223,7 +244,7 @@ it("waits for the privacy notice, and offers nothing where there is no assistant
   expect(page.textContent).toBe("");
 });
 it("starts each kind with one press, as a session of its own", async () => {
-  await press("Voice call");
+  await first("Voice call");
   act(() => FakeRoom.last!.join());
   const voice = FakeRoom.last!;
   await press("Chat");
@@ -246,7 +267,7 @@ it("starts each kind with one press, as a session of its own", async () => {
   expect(asked).toHaveLength(4);
 });
 it("keeps the old session until the server has made the new one", async () => {
-  await press("Voice call");
+  await first("Voice call");
   const voice = FakeRoom.last!;
   act(() => voice.join());
   let open = (_: Response): void => undefined;
@@ -259,7 +280,7 @@ it("keeps the old session until the server has made the new one", async () => {
   expect(voice.disconnect).toHaveBeenCalled();
 });
 it("leaves a chat as it is when the microphone for a call is refused", async () => {
-  await press("Chat");
+  await first("Chat");
   const chat = FakeRoom.last!;
   act(() => chat.join());
   openMicrophone.mockRejectedValueOnce(new DOMException("no", "NotAllowedError"));
@@ -287,7 +308,7 @@ const write = async (text: string): Promise<void> => {
   await settle();
 };
 it("is written: no microphone, no sound, and each answer a message of its own", async () => {
-  await press("Chat");
+  await first("Chat");
   const room = FakeRoom.last!;
   expect(asked).toEqual([started("chat", "en")]);
   expect(openMicrophone).not.toHaveBeenCalled();
@@ -407,15 +428,71 @@ it("shows the user their own camera, and sends it nowhere", async () => {
   await press("Show my camera picture");
   expect(mirror.on).toBe(true);
 });
-it("gives the camera to a step that films, and makes room for it", async () => {
+it("gives the camera to a step that films", async () => {
   await face();
   const large = pictures()[0]!.className;
   filming = true;
   await draw();
   expect(mirror.on).toBe(false);
-  expect(pictures()).toHaveLength(1);
-  expect(pictures()[0]!.className).not.toBe(large);
+  // Beside the step there is room for both: the assistant stays as it is, without the user's own picture.
+  expect(pictures().map((v) => v.className)).toEqual([large]);
   expect(buttons()).toEqual(["Mute microphone", "End call"]);
+});
+
+// ---- On a phone
+
+it("can be made small on a phone, and stays in reach", async () => {
+  wide = false;
+  await begin();
+  act(() => FakeRoom.last!.join());
+  expect(buttons()).toEqual(["Make the assistant smaller", "Chat", "Voice call", "Video call", "Mute microphone", "End call"]);
+  await press("Make the assistant smaller");
+  // One line: what it does, for how long, the microphone and the end.
+  expect(buttons()).toEqual(["Mute microphone", "End call", "Make the assistant larger"]);
+  expect(page.textContent).toContain("Listening");
+  expect(page.querySelector("[role=timer]")).not.toBeNull();
+  await press("Mute microphone");
+  expect(call.muted).toBe(true);
+  await press("Make the assistant larger");
+  expect(buttons()).toContain("Voice call");
+  // Beside the step it has its own place, and nothing to make small.
+  wide = true;
+  await draw();
+  expect(buttons()).toEqual(["Chat", "Voice call", "Video call", "Unmute microphone", "End call"]);
+});
+it("makes room on a phone for a step that films, and comes back after it", async () => {
+  wide = false;
+  await face();
+  expect(pictures()).toHaveLength(2);
+  filming = true;
+  await draw();
+  expect(mirror.on).toBe(false);
+  expect(pictures().map((v) => v.getAttribute("aria-label"))).toEqual(["The AI assistant’s picture"]);
+  expect(buttons()).toEqual(["Mute microphone", "End call", "Make the assistant larger"]);
+  // Whoever wants to see it large during the step can, without their own picture: the step has the camera.
+  await press("Make the assistant larger");
+  expect([mirror.on, pictures().length, buttons().includes("Hide my camera picture")]).toEqual([false, 1, false]);
+  filming = false;
+  await draw();
+  expect([mirror.on, pictures().length]).toEqual([true, 2]);
+  // The next step that films gets its room again.
+  filming = true;
+  await draw();
+  expect(buttons()).toEqual(["Mute microphone", "End call", "Make the assistant larger"]);
+});
+it("shows the newest answer of a chat in the small bar", async () => {
+  wide = false;
+  await begin("chat");
+  const room = FakeRoom.last!;
+  act(() => room.join());
+  room.text!((async function* () { yield "Your ID card or your passport."; })(), { identity: "officer" });
+  await settle();
+  await press("Make the assistant smaller");
+  expect(page.textContent).toContain("Your ID card or your passport.");
+  expect(buttons()).toEqual(["End chat", "Make the assistant larger"]);
+  expect(page.querySelector("input")).toBeNull();
+  await press("Make the assistant larger");
+  expect(page.querySelector("input")).not.toBeNull();
 });
 it("has a face only in a video call", async () => {
   await begin("voice");
@@ -476,7 +553,7 @@ const recorded = (recording: RecordingOffer | null): CallOffer => ({ ...OFFER, m
 const ask = async (recording: RecordingOffer | null): Promise<string> => {
   offer = recorded(recording);
   await draw();
-  await press("Voice call");
+  await first("Voice call");
   return page.querySelector("dialog")?.textContent ?? "";
 };
 
@@ -489,7 +566,7 @@ it("says what is recorded and for how long, and takes a yes or a no", async () =
   expect(asked).toEqual([started("voice", "en")]);
   expect(call.recording).toBe("none");
   await act(async () => call.end());
-  await press("Voice call");
+  await first("Voice call");
   await press("I agree, record and start the call");
   expect(asked.at(-1)).toBe(started("voice", "en", "audio+text;90d"));
 });
@@ -497,7 +574,7 @@ it("offers no call without a recording where there is none, and never asks about
   expect(await ask({ ...RECORDING, required: true })).toContain("only possible with a recording");
   expect(buttons()).not.toContain("Start without a recording");
   await press("Close");
-  await press("Chat");
+  await first("Chat");
   expect(page.querySelector("dialog")).toBeNull();
   expect(asked).toEqual([started("chat", "en")]);
 });

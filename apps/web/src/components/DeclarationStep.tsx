@@ -102,10 +102,10 @@ export function DeclarationStep({ view, step, next, call }: StepProps): ReactNod
     <>
       <Title key="film">{t(film ? "declare.look" : "declare.say")}</Title>
       {film ? null : <p dir="auto" className="rounded-2xl border-2 border-main bg-raise p-4 text-xl leading-loose font-semibold">{sentence.text}</p>}
-      <div className="relative grid min-h-48 flex-1 place-items-center overflow-hidden rounded-2xl bg-black/90 text-white">
-        {film ? <video src={film.url} controls playsInline aria-label={t("declare.film")} className="max-h-[48dvh] max-w-full rounded-2xl" /> : (
+      <div className="viewfinder relative grid min-h-48 flex-1 place-items-center overflow-hidden rounded-3xl text-white">
+        {film ? <video src={film.url} controls playsInline aria-label={t("declare.film")} className="max-h-[48dvh] max-w-full rounded-3xl" /> : (
           <>
-            <video ref={video} playsInline muted aria-label={t("camera.live")} className={`max-h-[42dvh] max-w-full -scale-x-100 rounded-2xl ${state === "ready" ? "" : "invisible"}`} />
+            <video ref={video} playsInline muted aria-label={t("camera.live")} className={`max-h-[42dvh] max-w-full -scale-x-100 rounded-3xl ${state === "ready" ? "" : "invisible"}`} />
             {filming ? <p className="absolute start-3 top-3 flex items-center gap-2 rounded-full bg-black/70 px-3 py-1 text-sm font-semibold"><span aria-hidden className="size-2.5 rounded-full bg-red-500" />{t("declare.time", { seconds: number(seconds), total: number(sentence.max_seconds) })}</p> : null}
             {state === "starting" ? <p role="status" className="absolute">{t("camera.starting")}</p> : null}
           </>
