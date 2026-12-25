@@ -331,17 +331,24 @@ def test_every_language_is_complete() -> None:
 GOOD = {"KYC_API_ORIGIN": "http://api:8080", "OFFICER_SPEECH": "azure", "OFFICER_LLM": "google", "AZURE_SPEECH_KEY": "k", "AZURE_SPEECH_REGION": "r", "GOOGLE_API_KEY": "k", "GOOGLE_MODEL": "m"}
 
 
-@pytest.mark.parametrize("change", [{"KYC_API_ORIGIN": ""}, {"OFFICER_SPEECH": ""}, {"OFFICER_SPEECH": "azure,other"}, {"AZURE_SPEECH_KEY": ""}, {"OFFICER_LLM": "google,openai"}, {"OFFICER_SPEECH": "elevenlabs", "ELEVEN_API_KEY": "k"}, {"OFFICER_FACE": "other"}, {"OFFICER_FACE": "liveavatar", "LIVEAVATAR_API_KEY": "k"}])
+@pytest.mark.parametrize("change", [{"KYC_API_ORIGIN": ""}, {"OFFICER_SPEECH": ""}, {"OFFICER_SPEECH": "azure,other"}, {"AZURE_SPEECH_KEY": ""}, {"OFFICER_LLM": "google,openai"}, {"OFFICER_SPEECH": "elevenlabs"}, {"OFFICER_FACE": "other"}, {"OFFICER_FACE": "liveavatar", "LIVEAVATAR_API_KEY": "k"}])
 def test_an_incomplete_configuration_stops_the_start(change: dict[str, str]) -> None:
     assert settings(GOOD).speech == ("azure",)
     with pytest.raises(SystemExit):
         settings({**GOOD, **change})
 
 
-@pytest.mark.parametrize("order", ["azure", "azure,elevenlabs", "elevenlabs,azure"])
+def test_elevenlabs_alone_needs_a_voice_for_every_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    alone = {"KYC_API_ORIGIN": "http://api:8080", "OFFICER_SPEECH": "elevenlabs", "ELEVEN_API_KEY": "k", "OFFICER_LLM": "google", "GOOGLE_API_KEY": "k", "GOOGLE_MODEL": "m"}
+    assert settings(alone).speech == ("elevenlabs",)
+    monkeypatch.setitem(VOICES["fr"]["elevenlabs"], "voice", "")
+    with pytest.raises(SystemExit):
+        settings(alone)
+
+
+@pytest.mark.parametrize("order", ["azure", "elevenlabs", "azure,elevenlabs", "elevenlabs,azure"])
 @pytest.mark.parametrize("language", list(LINES))
-async def test_every_service_can_be_built(order: str, language: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(VOICES[language]["elevenlabs"], "voice", "some-voice")
+async def test_every_service_can_be_built(order: str, language: str) -> None:
     s = settings({**GOOD, "OFFICER_SPEECH": order, "ELEVEN_API_KEY": "k", "OFFICER_LLM": "google,openai", "OPENAI_API_KEY": "k", "OPENAI_BASE_URL": "https://llm.test/v1", "OPENAI_MODEL": "m"})
     for service in (ears(s, language), voice(s, language), mind(s)):
         await service.aclose()
