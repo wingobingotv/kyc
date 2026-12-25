@@ -97,7 +97,24 @@ export function stepsToReopen(requested: StepType[]): StepType[] {
   return STEP_TYPES.filter((type) => out.has(type));
 }
 
+/**
+ * What a step builds on. It can be taken before its turn only when all of these are done: a photo needs a camera that
+ * works and a chosen document, the details need the photos they are read from, and the declaration needs the confirmed
+ * name and the face it is compared with. A step that a workflow does not have holds nothing up.
+ */
+const REQUIRES: Partial<Record<StepType, StepType[]>> = {
+  DEVICE_CHECK: ["WELCOME"],
+  DOCUMENT_SELECTION: ["WELCOME"],
+  DOCUMENT_FRONT: ["WELCOME", "DEVICE_CHECK", "DOCUMENT_SELECTION"],
+  DOCUMENT_BACK: ["WELCOME", "DEVICE_CHECK", "DOCUMENT_SELECTION"],
+  DOCUMENT_ANALYSIS: ["WELCOME", "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK"],
+  ACTIVE_LIVENESS: ["WELCOME", "DEVICE_CHECK"],
+  PASSIVE_LIVENESS: ["WELCOME", "DEVICE_CHECK"],
+  VIDEO_DECLARATION: ["WELCOME", "DEVICE_CHECK", "DOCUMENT_ANALYSIS", "PASSIVE_LIVENESS"],
+};
+
 export interface StepView {
+  id?: string;
   type: string;
   status: StepStatus;
   position: number;
@@ -106,10 +123,20 @@ export interface StepView {
 const DONE: StepStatus[] = ["PASSED", "NEEDS_REVIEW", "NOT_APPLICABLE"];
 export const isDone = (status: StepStatus): boolean => DONE.includes(status);
 const isBackground = (type: string): boolean => (BACKGROUND_STEPS as string[]).includes(type);
+const inOrder = <T extends StepView>(steps: T[]): T[] => [...steps].sort((a, b) => a.position - b.position).filter((s) => !isBackground(s.type) && !isDone(s.status));
 
-/** The first unfinished step the user has to do, in order. There is no way to ask for a later one. */
-export function currentUserStep<T extends StepView>(steps: T[]): T | undefined {
-  return [...steps].sort((a, b) => a.position - b.position).find((s) => !isBackground(s.type) && !isDone(s.status));
+/** What the user could do now, in order: the first unfinished step, and every later one whose foundations are done. */
+export function possibleSteps<T extends StepView>(steps: T[]): T[] {
+  const done = (type: string): boolean => steps.every((s) => s.type !== type || isDone(s.status));
+  return inOrder(steps).filter((s, i) => i === 0 || (REQUIRES[s.type as StepType] ?? []).every(done));
+}
+
+/**
+ * The step the user is at: the first unfinished one, in order. `chosen` is a step that was taken up before its turn,
+ * which counts only while it is possible. Nothing here finishes or skips a step: the others still have to be done.
+ */
+export function currentUserStep<T extends StepView>(steps: T[], chosen: string | null = null): T | undefined {
+  return (chosen ? possibleSteps(steps).find((s) => s.id === chosen) : undefined) ?? inOrder(steps)[0];
 }
 
 /** Unknown or missing steps never count as done, so an incomplete case cannot be submitted. */

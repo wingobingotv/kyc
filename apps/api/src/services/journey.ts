@@ -3,17 +3,27 @@ import { uuid } from "../core/crypto.js";
 import type { DocumentReading, EngineOutcome } from "../adapters/engines.js";
 import { agrees, checkDocument, normalizeReading, prefill, type DocumentDetails, type ReadField } from "../domain/document.js";
 import { afterFailedTry, BACKGROUND_STEPS, BIOMETRIC_STEPS, currentUserStep, HANDED_OVER, isDone, readyToSubmit, STEPS_WITH_ALTERNATIVE, type StepStatus } from "../domain/workflow.js";
+import { WATCHED } from "../domain/officer.js";
 import type { CallSettings, IdentityDocument, RecordingSettings, Session, Step, Tenant } from "../gen/client.js";
-import { callSettings, definitionOf, loadCase, lockCase, SESSION_MODES, transition, type FullCase, type SessionMode } from "./cases.js";
+import { callSettings, definitionOf, loadCase, lockCase, SESSION_MODES, stepNow, transition, type FullCase, type SessionMode } from "./cases.js";
 import { listensOutside, speechSettings } from "./declarations.js";
 import { addEvidence, checkImage, dropObject, storeObject } from "./evidence.js";
 import { recordingMissing, recordingOffer, recordingSettings, type RecordingOffer } from "./recordings.js";
-import { enginesFor } from "./providers.js";
+import { enginesFor, looksLive } from "./providers.js";
 import { audit, ENGINE, timeline } from "./records.js";
 import { activateNext } from "./sessions.js";
 
 /** The notice texts live in the web app under this version. Change both together. */
-export const CONSENT_VERSION = "2026-12-27";
+export const CONSENT_VERSION = "2026-12-28";
+/**
+ * The notice about the assistant says what it is given on this platform: the details of the document, and what our own
+ * engine sees in the live camera picture. The record of the agreement names it, so a platform that switches one of
+ * them on later has its users asked again instead of counting an agreement to a shorter text.
+ */
+export async function assistantTerms(app: App, tx: Tx, tenantId: string, settings: { officerKnowsDetails: boolean; cameraGuidance: boolean }): Promise<{ version: string; knows: boolean; watches: boolean }> {
+  const [knows, watches] = [settings.officerKnowsDetails, settings.cameraGuidance && await looksLive(app, tx, tenantId)];
+  return { version: `${CONSENT_VERSION}${knows ? "+details" : ""}${watches ? "+camera" : ""}`, knows, watches };
+}
 
 export interface UserContext {
   session: Session;
@@ -47,7 +57,7 @@ async function changeStep(app: App, user: UserContext, stepId: string, types: st
     const c = await lockCase(tx, user.session.caseId);
     const step = c.steps.find((s) => s.id === stepId);
     if (!step) throw notFound();
-    if (c.status !== "IN_PROGRESS" || currentUserStep(c.steps)?.id !== stepId || !types.includes(step.type) || step.status === "CHECKING") {
+    if ((await stepNow(tx, c))?.id !== stepId || !types.includes(step.type) || step.status === "CHECKING") {
       throw new ApiError(409, "STEP_NOT_ACTIVE", "This is not the current step.");
     }
     await work(tx, c, step);
@@ -63,6 +73,11 @@ export async function setStep(app: App, tx: Tx, user: UserContext, step: Step, s
 
 export async function advance(app: App, tx: Tx, tenant: Tenant, caseId: string): Promise<void> {
   const c = await loadCase(tx, caseId);
+  // An interface closes with its step. Should the step ever come back, the officer opens it again, and what the camera showed then is over.
+  await tx.call.updateMany({
+    where: { caseId, status: { in: [...OPEN_CALLS] }, panelStepId: { in: c.steps.filter((s) => isDone(s.status)).map((s) => s.id) } },
+    data: { panelStepId: null, panelDocument: null, panelCountry: null, sight: null, sightAt: null },
+  });
   if (!readyToSubmit(c.steps)) return activateNext(tx, c.steps);
   await transition(app, tx, tenant, c, "SUBMITTED", ENGINE, { submittedAt: app.now() });
   await tx.job.create({ data: { id: uuid(), tenantId: tenant.id, caseId, kind: "PROCESS_CASE", nextAttemptAt: app.now(), createdAt: app.now() } });
@@ -72,9 +87,11 @@ export async function welcome(app: App, user: UserContext, stepId: string, conse
   if (!consents.privacy) throw new ApiError(400, "CONSENT_REQUIRED", "The privacy notice has to be accepted to continue here.");
   await onCurrentStep(app, user, stepId, ["WELCOME"], async (tx, c, step) => {
     // The same page names the assistant and what it uses. With this consent it starts by itself after this step.
-    const offer = consents.assistant ? callOffer(app, await callSettings(tx, user.tenant.id), await recordingSettings(tx, user.tenant.id), c) : null;
-    for (const [kind, accepted] of [["PRIVACY", consents.privacy], ["BIOMETRIC", consents.biometric], ...(offer ? [[consentFor(offer.start), true]] : [])] as [string, boolean][]) {
-      await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind, textVersion: CONSENT_VERSION, language, accepted, createdAt: app.now() } });
+    const settings = await callSettings(tx, user.tenant.id);
+    const offer = consents.assistant ? callOffer(app, settings, await recordingSettings(tx, user.tenant.id), c) : null;
+    const assistant = offer ? (await assistantTerms(app, tx, user.tenant.id, settings)).version : null;
+    for (const [kind, accepted, version] of [["PRIVACY", consents.privacy, CONSENT_VERSION], ["BIOMETRIC", consents.biometric, CONSENT_VERSION], ...(offer ? [[consentFor(offer.start), true, assistant]] : [])] as [string, boolean, string][]) {
+      await tx.consent.create({ data: { id: uuid(), tenantId: user.tenant.id, caseId: c.id, kind, textVersion: version, language, accepted, createdAt: app.now() } });
     }
     await audit(app, tx, { tenantId: user.tenant.id, actor: USER, action: "consent.record", targetType: "case", targetId: publicId("case", c.id), caseId: c.id, data: { version: CONSENT_VERSION, biometric: consents.biometric, assistant: offer?.start ?? null } });
     if (!consents.biometric) {
@@ -124,12 +141,12 @@ export async function orNull<T>(app: App, what: string, work: Promise<T>): Promi
 
 /** Returns what to change when the picture is not usable yet. A rejected picture is not stored. */
 export async function submitImage(app: App, user: UserContext, stepId: string, data: Buffer): Promise<{ accepted: boolean; problem: string | null }> {
-  const { before, doc } = await forTenant(app, user.tenant.id, async (tx) => ({
-    before: await loadCase(tx, user.session.caseId), doc: await tx.identityDocument.findFirst({ where: { caseId: user.session.caseId, supersededAt: null } }),
-  }));
-  const target = before.steps.find((s) => s.id === stepId);
+  const { before, target, doc } = await forTenant(app, user.tenant.id, async (tx) => {
+    const before = await loadCase(tx, user.session.caseId);
+    return { before, target: await stepNow(tx, before), doc: await tx.identityDocument.findFirst({ where: { caseId: user.session.caseId, supersededAt: null } }) };
+  });
   const kind = target && EVIDENCE_KIND[target.type];
-  if (!kind || before.status !== "IN_PROGRESS" || currentUserStep(before.steps)?.id !== stepId) throw new ApiError(409, "STEP_NOT_ACTIVE", "This is not the current step.");
+  if (!kind || target.id !== stepId) throw new ApiError(409, "STEP_NOT_ACTIVE", "This is not the current step.");
 
   const { contentType, problem: seen } = await checkImage(data);
   const examined = seen ? undefined : await orNull(app, target.type, examine(app, user.tenant.id, target.type, data, doc));
@@ -189,6 +206,22 @@ async function readingOf(app: App, tx: Tx, tenant: Tenant, documentId: string): 
   }));
 }
 
+/** What the officer of a session may be told about the document: what was read from the photos, and what the user confirmed. */
+export async function detailsOf(app: App, tx: Tx, tenant: Tenant, caseId: string): Promise<{ read: Proposal | null; confirmed: Proposal | null }> {
+  const doc = await tx.identityDocument.findFirst({ where: { caseId, supersededAt: null } });
+  if (!doc) return { read: null, confirmed: null };
+  const typed = await tx.documentField.findMany({ where: { documentId: doc.id, source: "USER" }, orderBy: { createdAt: "asc" } });
+  const cipher = cipherFor(app, tenant);
+  const confirmed = Object.fromEntries(typed.map((f) => [f.name, cipher.readText(f.originalEnc, `field:${f.id}:original`)]));
+  return { read: prefill(await readingOf(app, tx, tenant, doc.id)), confirmed: typed.length ? confirmed : null };
+}
+
+/** What the officer put into the details form from the conversation. It is sealed like every other detail, and it counts for nothing until the user has confirmed it on the screen. */
+export type Proposal = Partial<DocumentDetails>;
+const proposalOf = (caseId: string): string => `case:${caseId}:proposed`;
+export const sealProposal = (app: App, tenant: Tenant, caseId: string, details: Proposal): Uint8Array<ArrayBuffer> => cipherFor(app, tenant).text(JSON.stringify(details), proposalOf(caseId));
+export const readProposal = (app: App, tenant: Tenant, caseId: string, sealed: Uint8Array | null): Proposal | null => (sealed ? JSON.parse(cipherFor(app, tenant).readText(sealed, proposalOf(caseId))) as Proposal : null);
+
 /** The name as the user confirmed it, or null before that. */
 export async function confirmedName(app: App, tx: Tx, tenant: Tenant, caseId: string): Promise<string | null> {
   const field = await tx.documentField.findFirst({ where: { document: { caseId, supersededAt: null }, name: "full_name", source: "USER" }, orderBy: { createdAt: "desc" } });
@@ -205,6 +238,8 @@ export async function submitDetails(app: App, user: UserContext, stepId: string,
     const fields = checkDocument(details, doc, user.tenant.minimumAge, app.now());
     const badDates = fields.filter((f) => f.check === "DATE_INVALID");
     if (badDates.length) throw new ApiError(400, "DATE_INVALID", "A date does not exist.", badDates.map((f) => ({ field: f.name })));
+    // From here on the form holds what the user sent, not what the officer had filled in.
+    await tx.call.updateMany({ where: { caseId: c.id, panelDetailsEnc: { not: null } }, data: { panelDetailsEnc: null } });
     // One chance to correct a mistyped number. The second time it goes to the reviewer as it is.
     if (step.attempts === 0 && fields.some((f) => f.check === "CHECK_DIGIT_INVALID")) return setStep(app, tx, user, step, "RETRY", "CHECK_DIGIT_INVALID");
 
@@ -301,14 +336,17 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
     const doc = await tx.identityDocument.findFirst({ where: { caseId: c.id, supersededAt: null } });
     const settings = await callSettings(tx, user.tenant.id);
     const recording = await recordingSettings(tx, user.tenant.id);
-    const current = c.status === "IN_PROGRESS" ? currentUserStep(c.steps) : undefined;
+    const current = await stepNow(tx, c);
     const visible = c.steps.filter((s) => !(BACKGROUND_STEPS as string[]).includes(s.type) && s.status !== "NOT_APPLICABLE");
     const offer = callOffer(app, settings, recording, c);
     // During a session the officer opens the interface of a step, and the page shows it only then.
     const session = current ? await tx.call.findFirst({ where: { sessionId: user.session.id, status: { in: [...OPEN_CALLS] } }, orderBy: { createdAt: "desc" } }) : null;
     const opened = Boolean(current) && session?.panelStepId === current!.id;
+    const filled = opened && current!.type === "DOCUMENT_ANALYSIS" ? readProposal(app, user.tenant, c.id, session!.panelDetailsEnc) : null;
+    // While the officer has a camera open, our own engine looks at the live picture, so that the officer can say what to change.
+    const { version, knows, watches } = await assistantTerms(app, tx, user.tenant.id, settings);
     // Given with the privacy notice, or with the press that started an earlier session. An older text said nothing of a start by itself.
-    const agreed = offer !== null && (await tx.consent.count({ where: { caseId: c.id, kind: consentFor(offer.start), textVersion: CONSENT_VERSION, accepted: true } })) > 0;
+    const agreed = offer !== null && (await tx.consent.count({ where: { caseId: c.id, kind: consentFor(offer.start), textVersion: version, accepted: true } })) > 0;
     return {
       case_id: publicId("case", c.id),
       status: c.status,
@@ -317,7 +355,8 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
       account: accountHint(c.externalUser.externalId, c.externalUser.emailEnc ? cipherFor(app, user.tenant).readText(c.externalUser.emailEnc, `user:${c.externalUserId}:email`) : null),
       platform: { name: user.tenant.name, support_url: user.tenant.supportUrl, return_url: user.session.returnUrl, login_url: user.tenant.loginUrl },
       // Null: this case has no assistant. `agreed`: its first session may start without another question.
-      call: offer && { ...offer, agreed },
+      // `knows` and `watches`: what the officer of this platform is given, which the notice has to say.
+      call: offer && { ...offer, agreed, knows, watches },
       consent_version: CONSENT_VERSION,
       retention_days: { face: user.tenant.selfieRetentionDays, documents: user.tenant.evidenceRetentionDays },
       documents: definitionOf(c).documents,
@@ -332,6 +371,8 @@ export async function myVerification(app: App, user: UserContext): Promise<objec
           id: publicId("step", current.id), type: current.type, checking: current.status === "CHECKING", problem: current.code, alternative: (STEPS_WITH_ALTERNATIVE as string[]).includes(current.type), attempts_left: Math.max(0, current.maxAttempts - current.attempts),
           // What the user told the officer about the document. It is only filled in; the user confirms it.
           opened, suggested: opened && (session!.panelDocument || session!.panelCountry) ? { type: session!.panelDocument, country: session!.panelCountry } : null,
+          // What the user told the officer about the details. Also only filled in.
+          proposed: filled, watched: opened && watches && current.type in WATCHED,
         }
         : null,
     };

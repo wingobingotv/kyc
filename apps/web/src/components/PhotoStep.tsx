@@ -5,14 +5,14 @@ import { Button, Notice, Title } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
 import type { StepProps } from "@/types";
 import { useCamera } from "./camera";
-import { useGuide } from "./guide";
+import { useGuide, useLooks } from "./guide";
 import { Problem } from "./Problem";
 import { useStep } from "./useStep";
 
 const PICTURE = "max-h-[56dvh] max-w-full rounded-3xl";
 
 /** Take, look, confirm. The whole picture is shown, so what is sent is exactly what was seen. */
-export function PhotoStep({ view, step, next }: StepProps): ReactNode {
+export function PhotoStep({ view, step, next, led }: StepProps): ReactNode {
   const api = useApi();
   const { t } = useI18n();
   const { busy, error, send } = useStep(next);
@@ -31,6 +31,9 @@ export function PhotoStep({ view, step, next }: StepProps): ReactNode {
     void take().then((blob) => setPhoto({ blob, url: URL.createObjectURL(blob) }), retry);
   };
   const advice = useGuide(video, state === "ready" && !photo, auto ? shoot : null);
+  // The AI officer cannot see the camera. The platform's own software looks at the live picture and tells it what to say.
+  const watched = led && step.watched;
+  useLooks(video, watched && state === "ready" && !photo, (frame) => api.post(`/me/steps/${step.id}/look`, frame));
   const confirm = (blob: Blob): void => send(async () => {
     const { accepted } = await api.post<{ accepted: boolean }>(`/me/steps/${step.id}/image`, blob);
     if (!accepted) setPhoto(null);
@@ -42,6 +45,7 @@ export function PhotoStep({ view, step, next }: StepProps): ReactNode {
       {photo ? <p>{t("camera.check")}</p> : (
         <>
           <p className="text-soft">{t(face ? "face.tip" : "document.tip")}</p>
+          {watched ? <p className="text-sm text-soft">{t("camera.watched")}</p> : null}
           <Problem reason={step.problem} />
         </>
       )}

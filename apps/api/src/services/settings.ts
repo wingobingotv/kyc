@@ -3,7 +3,7 @@ import { DEFAULT_TEMPLATES, LANGUAGES, templateProblem, type Language } from "..
 import type { CallSettings, RecordingSettings, Tenant } from "../gen/client.js";
 import { callSettings } from "./cases.js";
 import { declarationSettings, speechSettings } from "./declarations.js";
-import { providerSettings, providerView, usesElevenLabs } from "./providers.js";
+import { looksLive, providerSettings, providerView, usesElevenLabs } from "./providers.js";
 import { audit, type Actor } from "./records.js";
 
 /** What a platform's own administrators can set. */
@@ -112,19 +112,22 @@ export interface CallsInput {
   weak_network_seconds: number;
   call_minutes: number;
   video_minutes: number;
+  /** What the assistant may do in a session. Each holds from the next look of a running session on. */
+  officer: { knows_details: boolean; camera_guidance: boolean; free_order: boolean };
   recording: { mode: string; required: boolean; transcript: boolean; quality: string; retention_days: number };
 }
 export async function callsView(app: App, tx: Tx, tenant: Tenant): Promise<object> {
   const [c, r] = [await callSettings(tx, tenant.id), await tx.recordingSettings.findUniqueOrThrow({ where: { tenantId: tenant.id } })];
   return {
     modes: c.modes, hybrid_starts_with_video: c.hybridStartsWithVideo, fallback_to_voice: c.fallbackToVoice, weak_network_seconds: c.weakNetworkSeconds, call_minutes: c.callMinutes, video_minutes: c.videoMinutes,
+    officer: { knows_details: c.officerKnowsDetails, camera_guidance: c.cameraGuidance, free_order: c.freeOrder },
     recording: { mode: r.mode, required: r.required, transcript: r.transcript, quality: r.quality, retention_days: r.retentionDays },
     // What the server is set up for. A choice without it has no effect, and the page says so.
-    ready: { calls: app.rooms !== null, faces: app.config.faces, recording: app.config.recordingsDir !== null },
+    ready: { calls: app.rooms !== null, faces: app.config.faces, recording: app.config.recordingsDir !== null, looks: await looksLive(app, tx, tenant.id) },
   };
 }
 export async function saveCalls(app: App, tx: Tx, tenant: Tenant, i: CallsInput, actor: Actor): Promise<object> {
-  await saveCallSettings(app, tx, tenant, { modes: i.modes, hybridStartsWithVideo: i.hybrid_starts_with_video, fallbackToVoice: i.fallback_to_voice, weakNetworkSeconds: i.weak_network_seconds, callMinutes: i.call_minutes, videoMinutes: i.video_minutes }, actor);
+  await saveCallSettings(app, tx, tenant, { modes: i.modes, hybridStartsWithVideo: i.hybrid_starts_with_video, fallbackToVoice: i.fallback_to_voice, weakNetworkSeconds: i.weak_network_seconds, callMinutes: i.call_minutes, videoMinutes: i.video_minutes, officerKnowsDetails: i.officer.knows_details, cameraGuidance: i.officer.camera_guidance, freeOrder: i.officer.free_order }, actor);
   await saveRecordingSettings(app, tx, tenant, { mode: i.recording.mode, required: i.recording.required, transcript: i.recording.transcript, quality: i.recording.quality, retentionDays: i.recording.retention_days }, actor);
   return callsView(app, tx, tenant);
 }

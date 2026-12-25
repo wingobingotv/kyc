@@ -5,9 +5,9 @@ import { Readable } from "node:stream";
 import { readMp4 } from "../adapters/mp4.js";
 import { ApiError, asPlatform, cipherFor, forTenant, notFound, publicId, type App, type Tx } from "../core/app.js";
 import { uuid } from "../core/crypto.js";
-import { currentUserStep, OPEN_STATUSES } from "../domain/workflow.js";
+import { OPEN_STATUSES } from "../domain/workflow.js";
 import type { Call, Case, Recording, RecordingPart, RecordingSettings, RecordingStatus, Tenant } from "../gen/client.js";
-import { loadCase, publish, type SessionMode } from "./cases.js";
+import { loadCase, publish, stepNow, type SessionMode } from "./cases.js";
 import { audit, ENGINE, timeline, type Actor } from "./records.js";
 import { forgetText } from "./reports.js";
 
@@ -281,7 +281,7 @@ export async function addTranscript(app: App, tenant: Tenant, call: Call, lines:
   await forTenant(app, tenant.id, async (tx) => {
     const recording = await tx.recording.findUnique({ where: { tenantId_callId: { tenantId: tenant.id, callId: call.id } } });
     if (!recording?.transcript) throw new ApiError(409, "TRANSCRIPT_NOT_AGREED", "The user did not agree to a transcript.");
-    const step = currentUserStep((await loadCase(tx, call.caseId)).steps)?.type ?? null;
+    const step = (await stepNow(tx, await loadCase(tx, call.caseId)))?.type ?? null;
     const cipher = cipherFor(app, tenant);
     await tx.transcriptLine.createMany({
       data: lines.map((l) => {

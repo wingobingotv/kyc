@@ -4,7 +4,7 @@ import { useApi } from "@kyc/ui/api";
 import { LOCALE, type Language } from "@kyc/ui/language";
 import { Button, Choice, Field, Input, Notice, Select, Title } from "@kyc/ui/parts";
 import { useI18n } from "@/i18n";
-import type { StepProps } from "@/types";
+import type { Reading, StepProps } from "@/types";
 import { Problem } from "./Problem";
 import { useStep } from "./useStep";
 
@@ -35,11 +35,24 @@ export function DetailsStep({ view, step, next }: StepProps): ReactNode {
   const { busy, error, failure, send } = useStep(next);
   const iranianCard = view.document?.country === "IR" && view.document.type === "NATIONAL_ID";
   const read = view.reading;
-  const [name, setName] = useState(read?.full_name ?? "");
-  const [number, setNumber] = useState(read?.document_number ?? "");
-  const [calendar, setCalendar] = useState<Calendar>(read?.calendar ?? (iranianCard ? "persian" : "gregorian"));
-  const [birth, setBirth] = useState(() => split(read?.date_of_birth));
-  const [expiry, setExpiry] = useState(() => split(read?.expiry_date));
+  // What the user told the AI officer comes before what software read: the user has already said that this is right.
+  const told = step.proposed;
+  const first = { ...read, ...told };
+  const [name, setName] = useState(first.full_name ?? "");
+  const [number, setNumber] = useState(first.document_number ?? "");
+  const [calendar, setCalendar] = useState<Calendar>(first.calendar ?? (iranianCard ? "persian" : "gregorian"));
+  const [birth, setBirth] = useState(() => split(first.date_of_birth));
+  const [expiry, setExpiry] = useState(() => split(first.expiry_date));
+  // The officer fills in more while the form is open. Only what is new is put in, so nothing the user typed is lost.
+  const [put, setPut] = useState<Reading | null>(told);
+  if (told !== put && JSON.stringify(told) !== JSON.stringify(put)) {
+    setPut(told);
+    if (told?.full_name && told.full_name !== put?.full_name) setName(told.full_name);
+    if (told?.document_number && told.document_number !== put?.document_number) setNumber(told.document_number);
+    if (told?.calendar && told.calendar !== put?.calendar) setCalendar(told.calendar);
+    if (told?.date_of_birth && told.date_of_birth !== put?.date_of_birth) setBirth(split(told.date_of_birth));
+    if (told?.expiry_date && told.expiry_date !== put?.expiry_date) setExpiry(split(told.expiry_date));
+  }
 
   const badDate = failure?.code === "DATE_INVALID";
   const wrong = (field: string): string | undefined => (badDate && failure.details.some((d) => d.field === field) ? t("error.DATE_INVALID") : undefined);
@@ -51,8 +64,8 @@ export function DetailsStep({ view, step, next }: StepProps): ReactNode {
 
   return (
     <form className="flex flex-1 flex-col gap-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
-      <Title>{t(read ? "details.check" : "details.title")}</Title>
-      <p className="text-soft">{t(read ? "details.read" : "details.text")}</p>
+      <Title>{t(read || told ? "details.check" : "details.title")}</Title>
+      <p className="text-soft">{t(told ? "details.told" : read ? "details.read" : "details.text")}</p>
       <Problem reason={step.problem} />
       <Field label={t("details.name")}>
         {(p) => <Input {...p} required maxLength={200} autoComplete="name" dir="auto" value={name} onChange={(e) => setName(e.target.value)} />}

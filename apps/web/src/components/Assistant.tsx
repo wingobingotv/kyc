@@ -179,8 +179,9 @@ export function AssistantTerms({ offer }: { offer: CallOffer }): ReactNode {
   return (
     <ul className="grid list-disc gap-1.5 ps-5 text-sm text-soft">
       <li>{t("assistant.text")}</li>
+      <li>{t(offer.knows ? "assistant.details.known" : "assistant.details.hidden")}</li>
+      <li>{t(offer.watches ? "assistant.camera.watched" : "assistant.camera.unseen")}</li>
       {offer.modes.map(({ mode }) => <li key={mode}>{t(`assistant.services.${mode}`)}</li>)}
-      <li>{t("assistant.numbers")}</li>
       <li>{t(offer.modes.some((m) => m.recording) ? "record.ask" : "record.never")}</li>
       <li>{t("assistant.optional")} {t("assistant.change")}</li>
     </ul>

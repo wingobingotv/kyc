@@ -16,6 +16,10 @@ export interface CurrentStep {
   opened: boolean;
   /** What the user told the officer about the document. It is filled in, and the user confirms it. */
   suggested: { type: string | null; country: string | null } | null;
+  /** What the user told the officer about their details. It is filled in, and the user confirms it. */
+  proposed: Reading | null;
+  /** The platform's own software looks at the live camera picture of this step and tells the officer what it shows. */
+  watched: boolean;
 }
 /** What was read from the document, in the document's own calendar. */
 export interface Reading {
@@ -55,6 +59,10 @@ export interface CallOffer {
   ready: boolean;
   /** The user has agreed to the assistant in the way it starts, to the text that is shown today. */
   agreed: boolean;
+  /** The assistant is given the details of the document, and may say them. */
+  knows: boolean;
+  /** The platform's own software looks at the live camera picture for the assistant. */
+  watches: boolean;
   weak_network_seconds: number;
 }
 export interface RecordingOffer {

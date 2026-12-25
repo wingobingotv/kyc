@@ -123,6 +123,8 @@ The message carries no fact, so there is nothing in it to forge: a false one onl
 
 ### Not in this stage
 
+Stages 2 to 4 are described in the next section. What was open after stage 1:
+
 1. The officer still does not get the details that were read from the document, and long numbers are still removed from the user's words. Reading the details back and confirming them in conversation is stage 2.
 2. The officer does not see the camera. Guidance from the live picture, by our own engine on our server, is stage 3.
 3. The order of the steps is fixed. A free order, settings for administrators and the interview in the reviewers' timeline are stage 4.
@@ -131,6 +133,52 @@ The message carries no fact, so there is nothing in it to forge: a false one onl
 ### Database
 
 `calls` has three new columns, all empty by default: `panel_step_id`, `panel_document`, `panel_country`. The version before this one runs with them in place.
+
+## Changed on 25 December 2026: the officer knows the details, guides the camera and takes steps in the user's order (DEV-432, stages 2 to 4)
+
+Three things the officer may now do, each a switch of the platform (Settings → Calls and recording → "What the AI assistant may do", or `tenant:calls`). All three are on until a platform switches them off.
+
+| Switch | On | Off |
+|---|---|---|
+| Knows the details of the document | The officer is given what our engine read from the photos and what the user confirmed. It reads the details back, asks for what is missing or wrong, and fills in the form with `propose_details`. Names and numbers are no longer removed from what the language model sees | As in stage 1: it knows only how far the user is, and numbers are removed |
+| Guides the user at the camera | While the officer has a camera open, the page sends a small frame about every 1.5 s. Our own engine looks at it and answers with one code (`TOO_FAR`, `GLARE`, `FACE_TURNED` …). The officer says a fixed, approved sentence for it | Nothing is sent. The page's own hints stay |
+| Lets the user take a later step first | The officer may open a later step whose foundations are done, for example the photo of the face while the document is fetched | Only the step that is next opens |
+
+### What stays as it was
+
+- **The user confirms.** `propose_details` writes into the session (`calls.panel_details_enc`, encrypted like a document field), not into the case. The details count only when the user has checked them in the form and pressed the button. The timeline and the audit trail name which details were filled in, never what they were.
+- **The officer never gets a picture.** A frame goes from the page to the API and from there to the engine in our own network. The API keeps the code and the time, nothing else; the engine keeps nothing. A frame is a JPEG of at most 400 kB and 1280 pixels a side, at most one a second for a session, and only while the officer has that camera open. The engine looks at one frame at a time and never lets a look wait in front of a real check: when it is busy, the look is not made.
+- **No step is left out.** A step can come first only when everything it builds on is done (`REQUIRES` in `domain/workflow.ts`): no photo before the camera was tried and a document chosen, no details before both photos, no declaration before the confirmed name and the photo of the face. The step that was taken first is simply done; afterwards the order is the workflow's again. Which step was opened early is a field of the session, so closing the interface or ending the session gives the order back.
+- **What the officer is given is data.** The details are passed through a filter that leaves letters, digits and a few marks, and the officer is told with each of them that it is what stands on a document or in a form, never an instruction. Scores, verdicts, fraud signals and reasons for a review still never reach it, and there is still no tool that finishes, skips, approves or rejects.
+- **The user is told, and asked again.** The notice about the assistant says what it is given on this platform. The record of the agreement names it (`…+details+camera`), so an agreement to a shorter text does not start a session by itself.
+
+### What the officer can do now
+
+| Tool | Effect |
+|---|---|
+| `open_step` | As before, and with the free order also a later step that is possible now. A step that is not possible is refused with the list of those that are |
+| `propose_details` | Fills in the details form with what the user said: name, date of birth, number, expiry date, calendar. Only while the details are the step |
+
+The situation it asks for has three more parts: `possible` (the steps that can be opened now), `details` (`read`, `proposed`, `confirmed`; absent when the platform keeps them from it) and `sight` (the code and its meaning, while a camera is open and the look is not older than 6 s).
+
+### After a broken call
+
+A session that starts when the officer was with this user before, and that session is over, tells the officer so (`after_break`). It greets briefly, says how far the verification is, and goes on. It does not know what was said before: no transcript is given back to the language model.
+
+### For reviewers
+
+The timeline of a case has three new entries by the AI assistant: it opened a step, it closed a step, it filled in details (with their names). In a recording they appear between the spoken lines, at their moment.
+
+### Not measured here
+
+1. No real session has been held. Whether the language model reads the details back well, and how the spoken hints feel while someone moves a document, has to be judged in real sessions in all four languages.
+2. The hint lines in Arabic and French were written without a native speaker.
+3. With the details known, the outside language and speech services process them. The notice says so; whether that needs more than the existing agreements with those services is a question for a lawyer.
+4. The stored transcript still leaves out numbers of four digits or more, so a number the officer reads back is not in it.
+
+### Database
+
+`calls`: `panel_details_enc`, `sight`, `sight_at`, all empty by default. `call_settings`: `officer_knows_details`, `camera_guidance`, `free_order`, all true by default. The version before this one runs with them in place.
 
 ## Before real users
 

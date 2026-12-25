@@ -1,7 +1,7 @@
 import { ApiError, cipherFor, notFound, publicId, type App, type Prisma, type Tx } from "../core/app.js";
 import { uuid } from "../core/crypto.js";
 import {
-  canTransition, EVENT_FOR_STATUS, HANDED_OVER, OPEN_STATUSES, readyToApprove, REPEATABLE_STEPS, stepsToReopen, USER_STATUSES,
+  canTransition, currentUserStep, EVENT_FOR_STATUS, HANDED_OVER, OPEN_STATUSES, readyToApprove, REPEATABLE_STEPS, stepsToReopen, USER_STATUSES,
   type CaseStatus, type StepType, type WorkflowDefinition,
 } from "../domain/workflow.js";
 import type { CallSettings, Case, CasePriority, ExternalUser, Step, Tenant, WorkflowVersion } from "../gen/client.js";
@@ -24,6 +24,16 @@ export async function loadCase(tx: Tx, id: string): Promise<FullCase> {
 export async function lockCase(tx: Tx, id: string): Promise<FullCase> {
   await tx.$queryRaw`select id from cases where id = ${id}::uuid for update`;
   return loadCase(tx, id);
+}
+
+/**
+ * The step the user is at, or nothing when it is not the user's turn. In a session the officer may have taken up a later
+ * step first; that holds for as long as its interface is open, and only where the workflow's rules allow it.
+ */
+export async function stepNow(tx: Tx, c: FullCase): Promise<Step | undefined> {
+  if (c.status !== "IN_PROGRESS") return undefined;
+  const session = await tx.call.findFirst({ where: { caseId: c.id, status: { in: ["STARTING", "ACTIVE"] } }, orderBy: { createdAt: "desc" }, select: { panelStepId: true } });
+  return currentUserStep(c.steps, session?.panelStepId ?? null);
 }
 
 /**

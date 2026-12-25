@@ -8,6 +8,7 @@ import { DeviceStep } from "../src/components/DeviceStep";
 import { DocumentStep } from "../src/components/DocumentStep";
 import { advise } from "../src/components/guide";
 import { MovementStep } from "../src/components/MovementStep";
+import { PhotoStep } from "../src/components/PhotoStep";
 import { Providers } from "../src/components/Providers";
 import type { CurrentStep, StepProps, Verification } from "../src/types";
 
@@ -39,7 +40,7 @@ let answers: Record<string, (() => Response)[]>;
 const next = vi.fn(async () => undefined);
 const call = { hush: vi.fn(), borrow: () => null };
 const BASE = { platform: { name: "Example" }, retention_days: { face: 30, documents: 90 }, document: { country: "IR", type: "NATIONAL_ID" }, reading: null, declaration: null };
-const STEP: CurrentStep = { id: "stp_1", type: "ANY", problem: null, checking: false, opened: false, suggested: null };
+const STEP: CurrentStep = { id: "stp_1", type: "ANY", problem: null, checking: false, opened: false, suggested: null, proposed: null, watched: false };
 /** `led`: the AI officer has opened the step. Otherwise the page shows it by itself. */
 const draw = (Step: (props: StepProps) => ReactNode, view: Partial<Verification> = {}, step: Partial<CurrentStep> = {}, led = false): Promise<void> =>
   act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><Step view={{ ...BASE, ...view } as Verification} step={{ ...STEP, ...step }} next={next} call={call} led={led} /></Providers>));
@@ -166,6 +167,61 @@ it("fills in what was read, and asks the user to compare it", async () => {
   expect(page.textContent).toContain("Compare every letter and digit");
   const values = [...page.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not([type=radio]), select")].map((i) => i.value);
   expect(values).toEqual(["مریم آزمایشی", "0012345679", "9", "5", "1370", "", "", ""]);
+});
+
+const fields = (): string[] => [...page.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not([type=radio]), select")].map((i) => i.value);
+it("fills in what the user told the officer, over what was read, and keeps what the user typed when more is told", async () => {
+  const reading = { full_name: "مریم آزمایشی", document_number: "0012345679", date_of_birth: "1370/05/09", calendar: "persian" as const };
+  await draw(DetailsStep, { reading }, { opened: true, proposed: { document_number: "0012345678" } }, true);
+  expect(page.textContent).toContain("The assistant filled in what you told it.");
+  expect(fields()).toEqual(["مریم آزمایشی", "0012345678", "9", "5", "1370", "", "", ""]);
+  // The user corrects the name by hand. Then the officer is told the expiry date: only that is put in.
+  const name = page.querySelector<HTMLInputElement>("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "مریم آزمایشی‌نژاد");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await draw(DetailsStep, { reading }, { opened: true, proposed: { document_number: "0012345678", expiry_date: "1410/1/2" } }, true);
+  expect(fields()).toEqual(["مریم آزمایشی‌نژاد", "0012345678", "9", "5", "1370", "2", "1", "1410"]);
+  // Nothing is sent by any of it: the user confirms.
+  expect(asked).toEqual([]);
+  await press("Save and continue");
+  expect(asked).toEqual([{ path: "/details", body: { full_name: "مریم آزمایشی‌نژاد", document_number: "0012345678", calendar: "persian", date_of_birth: "1370/5/9", expiry_date: "1410/1/2" } }]);
+});
+
+it("sends the live picture only while the platform's software watches the step for the officer", async () => {
+  const context = { drawImage: vi.fn(), getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }) };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob(["frame"], { type: "image/jpeg" })));
+  const live = (): void => { Object.defineProperties(page.querySelector("video")!, { videoWidth: { value: 1920, configurable: true }, videoHeight: { value: 1080, configurable: true } }); };
+  const looks = (): number => asked.filter((a) => a.path === "/look" && a.body instanceof Blob).length;
+  await draw(PhotoStep, {}, { type: "DOCUMENT_FRONT", opened: true, watched: true }, true);
+  live();
+  expect(page.textContent).toContain("Our own software looks at the live picture");
+  await settle(1500);
+  expect(looks()).toBe(1);
+  // Made small: the long side is 960 pixels.
+  expect(context.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 960, 540);
+  // One at a time: while the server has not answered, no other is sent. An answer that fails stops nothing.
+  let answer: (r: Response) => void = () => undefined;
+  answers["/look"] = [() => new Promise<Response>((resolve) => { answer = resolve; }) as never, refuse(503, "INTERNAL_ERROR")];
+  await settle(4500);
+  expect(looks()).toBe(2);
+  answer(Response.json({ sight: "GOOD" }));
+  await settle(3000);
+  expect(looks()).toBe(4);
+  expect(page.querySelector("[role=alert]")).toBeNull();
+  // Not where the platform has switched it off, and not without the officer.
+  for (const [watched, led] of [[false, true], [true, false]] as const) {
+    await act(async () => root.render(null));
+    asked.length = 0;
+    await draw(PhotoStep, {}, { type: "DOCUMENT_FRONT", opened: led, watched }, led);
+    live();
+    await settle(4500);
+    expect(looks()).toBe(0);
+    expect(page.textContent).not.toContain("Our own software looks at the live picture");
+  }
+  vi.restoreAllMocks();
 });
 
 it("tells the user what would make the photo better", () => {

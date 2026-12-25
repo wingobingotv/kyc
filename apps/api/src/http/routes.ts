@@ -32,6 +32,10 @@ import { ADMIN_COOKIE, USER_COOKIE, type Caller, type RouteSpec, type TenantCall
 
 const text = (max: number): Joi.StringSchema => Joi.string().trim().min(1).max(max);
 const code = Joi.string().pattern(/^[A-Z][A-Z0-9_]{1,63}$/);
+/** A date as a document prints it and the form takes it: year, month, day. */
+const printedDate = Joi.string().pattern(/^\d{4}[/-]\d{1,2}[/-]\d{1,2}$/);
+/** A frame of the live picture is a small JPEG. Anything larger is not one. */
+const MAX_FRAME_BYTES = 400_000;
 const language = Joi.string().valid("fa-IR", "ar", "en", "fr");
 const version = Joi.number().integer().min(1).required();
 const decision = Joi.object({ expected_version: version, reason_code: code.required() });
@@ -305,6 +309,11 @@ export function routes(app: App): RouteSpec[] {
       method: "POST", path: "/me/steps/{stepId}/image", access: ["user"], binary: MAX_UPLOAD_BYTES,
       handler: async ({ caller, params, raw }) => ({ status: 200, body: await journey.submitImage(app, userOf(caller), step(params), raw) }),
     }),
+    define({
+      // A frame of the live camera picture, for the officer's hints. It is looked at and dropped.
+      method: "POST", path: "/me/steps/{stepId}/look", access: ["user"], binary: MAX_FRAME_BYTES,
+      handler: async ({ caller, params, raw }) => ({ status: 200, body: await calls.lookAt(app, userOf(caller), step(params), raw) }),
+    }),
     define<DocumentDetails>({
       method: "POST", path: "/me/steps/{stepId}/details", access: ["user"],
       body: Joi.object({
@@ -429,6 +438,9 @@ export function routes(app: App): RouteSpec[] {
         step: Joi.string().valid(...STEP_TYPES).when("tool", { is: "open_step", then: Joi.required(), otherwise: Joi.forbidden() }),
         document: code.when("tool", { is: "open_step", otherwise: Joi.forbidden() }),
         country: Joi.string().pattern(/^[A-Z]{2}$/).when("tool", { is: "open_step", otherwise: Joi.forbidden() }),
+        // As the form takes them. They are only filled in there, and checked when the user confirms.
+        details: Joi.object({ full_name: text(200), date_of_birth: printedDate, document_number: text(64), expiry_date: printedDate, calendar: Joi.string().valid("gregorian", "persian") })
+          .min(1).when("tool", { is: "propose_details", then: Joi.required(), otherwise: Joi.forbidden() }),
       }),
       handler: async ({ caller, body }) => ({ status: 200, body: await calls.useTool(app, officerOf(caller), body) }),
     }),
@@ -695,6 +707,7 @@ export function routes(app: App): RouteSpec[] {
       body: Joi.object({
         modes: Joi.array().min(1).max(5).unique().items(callMode).required(), hybrid_starts_with_video: Joi.boolean().required(), fallback_to_voice: Joi.boolean().required(),
         weak_network_seconds: Joi.number().integer().min(3).max(60).required(), call_minutes: Joi.number().integer().min(1).max(20).required(), video_minutes: Joi.number().integer().min(1).max(20).required(),
+        officer: Joi.object({ knows_details: Joi.boolean().required(), camera_guidance: Joi.boolean().required(), free_order: Joi.boolean().required() }).required(),
         recording: Joi.object({
           mode: Joi.string().valid("off", "audio", "video").required(), required: Joi.boolean().required(), transcript: Joi.boolean().required(), quality: Joi.string().valid("standard", "low").required(), retention_days: Joi.number().integer().min(1).max(3650).required(),
         }).required(),

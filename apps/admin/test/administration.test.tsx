@@ -73,7 +73,8 @@ it("shows these pages to nobody without the right", async () => {
 
 const calls: CallSettingsData = {
   modes: ["voice"], hybrid_starts_with_video: false, fallback_to_voice: true, weak_network_seconds: 8, call_minutes: 10, video_minutes: 5,
-  recording: { mode: "video", required: true, transcript: true, quality: "standard", retention_days: 90 }, ready: { calls: true, faces: false, recording: true },
+  recording: { mode: "video", required: true, transcript: true, quality: "standard", retention_days: 90 },
+  officer: { knows_details: true, camera_guidance: true, free_order: true }, ready: { calls: true, faces: false, recording: true, looks: false },
 };
 it("says when the server has no face for a video call, and saves calls and recording together", async () => {
   answers["GET /admin/settings/calls"] = answers["POST /admin/settings/calls"] = () => Response.json(calls);
@@ -86,6 +87,20 @@ it("says when the server has no face for a video call, and saves calls and recor
   const { ready: _ready, ...rest } = calls;
   expect(_ready.faces).toBe(false);
   expect(sent("POST /admin/settings/calls")).toEqual({ ...rest, modes: ["voice", "video"], recording: { ...calls.recording, mode: "off", required: false, transcript: false } });
+});
+
+it("lets the platform set what the assistant knows and does, and says when nothing can look at the camera", async () => {
+  answers["GET /admin/settings/calls"] = answers["POST /admin/settings/calls"] = () => Response.json(calls);
+  await draw(<CallSettings />);
+  // On, as the owner decided, and the server cannot do it: said where it is set.
+  expect(text()).toContain("Until then the assistant does not guide at the camera.");
+  await pick("Guides the user at the camera");
+  expect(text()).not.toContain("Until then the assistant does not guide at the camera.");
+  await pick("Knows the details of the document");
+  await press("Save");
+  const { ready: _ready, ...rest } = calls;
+  expect(_ready.looks).toBe(false);
+  expect(sent("POST /admin/settings/calls")).toEqual({ ...rest, officer: { knows_details: false, camera_guidance: false, free_order: true } });
 });
 
 const service = (name: string, more: Partial<Service> = {}): Service => ({ name, configured: true, ok: true, code: null, checked_at: "2026-12-24T10:00:00Z", checking: false, offers: {}, ...more });

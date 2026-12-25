@@ -1,9 +1,10 @@
 /**
- * What the AI officer may know and do. It leads the conversation, and it opens and closes the interface of the step
- * that the workflow asks for next. There is no tool that finishes, skips or judges a step, so nothing said in a call can:
- * the user does each step in its interface, and the checks are the server's.
+ * What the AI officer may know and do. It leads the conversation, it opens and closes the interface of a step that the
+ * workflow allows now, and it can fill in the details form with what the user said, for the user to confirm there. There
+ * is no tool that finishes, skips or judges a step, so nothing said in a call can: the user does each step in its
+ * interface, and the checks are the server's.
  */
-export const OFFICER_TOOLS = ["get_current_step", "open_step", "close_step", "explain", "request_human_support", "end_call"] as const;
+export const OFFICER_TOOLS = ["get_current_step", "open_step", "close_step", "propose_details", "explain", "request_human_support", "end_call"] as const;
 export type OfficerTool = (typeof OFFICER_TOOLS)[number];
 
 export const TOPICS = ["why", "documents", "privacy", "face_check", "duration", "result", "decline", "safety"] as const;
@@ -78,8 +79,38 @@ export const PROBLEM_GUIDE: Record<string, string> = {
   FACE_NOT_CLEAR: "The face could not be seen clearly. Please take a new photo in even light.",
 };
 
-export function guide(step: string, problem: string | null): { before: string; instruction: string; problem: string | null } {
-  const [before, inside] = STEP_GUIDE[step] ?? ["Say what comes next.", "The user follows the instructions in the interface."];
+/** The same step where the officer is given the details: it reads them back and takes corrections, and the user still confirms on the screen. */
+const DETAILS_GUIDE: [before: string, inside: string] = [
+  "Go through the details with the user: read back what was read from the photo, one detail at a time, and ask whether each is right. Where nothing was read, or the user corrects you, ask for it exactly as printed on the document and pass it on with propose_details. Then open the interface, so that the user can confirm.",
+  "The interface shows the details, filled in with what was read and with what you passed on. The user compares every detail with the document, corrects it there if needed, and confirms with the button. Only that confirmation counts: nothing you say or pass on does.",
+];
+
+/** The steps whose interface is a camera that our own engine can look through, and what it is held up for. */
+export const WATCHED: Record<string, "front" | "back" | "face"> = { DOCUMENT_FRONT: "front", DOCUMENT_BACK: "back", PASSIVE_LIVENESS: "face" };
+
+/**
+ * What the engine can say about a live camera picture, for the officer to pass on. A hint and nothing more: whether a
+ * photo is good enough is decided when it is taken. An answer that is not in this list is dropped.
+ */
+export const SIGHT_GUIDE: Record<string, string> = {
+  GOOD: "The picture looks right: the user can hold still and take the photo.",
+  TOO_DARK: "The picture is too dark: more light is needed.",
+  TOO_BRIGHT: "The picture is too bright: away from direct light.",
+  NO_DOCUMENT: "No document can be seen: it belongs in the middle of the frame.",
+  TOO_FAR: "The document is too far away: closer, until it fills the frame.",
+  CROPPED: "Part of the document is outside the picture: all four corners must be in it.",
+  TILTED: "The document is at an angle: hold the phone straight above it.",
+  GLARE: "Light is reflected on the document: tilt it a little or move away from the lamp.",
+  NO_PORTRAIT: "The photo on the document cannot be seen: the side with the photo, without reflections.",
+  FACE_NOT_VISIBLE: "No face can be seen: hold the phone at eye level, without a hat or sunglasses.",
+  MORE_THAN_ONE_FACE: "More than one face is in the picture: only the user may be in it.",
+  FACE_TOO_FAR: "The face is too far away: closer, until it fills the oval.",
+  FACE_TURNED: "The face is turned away: look straight at the camera.",
+  FACE_OFF_CENTRE: "The face is not in the middle: move it into the oval.",
+};
+
+export function guide(step: string, problem: string | null, knows = false): { before: string; instruction: string; problem: string | null } {
+  const [before, inside] = (knows && step === "DOCUMENT_ANALYSIS" ? DETAILS_GUIDE : STEP_GUIDE[step]) ?? ["Say what comes next.", "The user follows the instructions in the interface."];
   return { before, instruction: inside, problem: problem ? (PROBLEM_GUIDE[problem] ?? "This step has to be done again. The interface shows how.") : null };
 }
 
@@ -90,13 +121,16 @@ interface Facts {
   faceDays: number;
   /** Null when the user did not agree to a recording of this call. */
   recording: { days: number; transcript: boolean } | null;
+  /** What the officer of this platform is given in a session. */
+  knows: boolean;
+  watches: boolean;
 }
 
 export function explain(topic: Topic, f: Facts): string {
   return {
     why: `${f.platform} has to know who its customers are. That is a legal duty, and it also protects accounts from being used by someone else.`,
     documents: `Accepted documents: ${f.documents.map((d) => d.toLowerCase().replaceAll("_", " ")).join(", ")}. It must be the original, valid and the user's own.`,
-    privacy: `Photos and details are stored encrypted. Only authorised reviewers of ${f.platform} open them, and each view is recorded. Documents are kept for ${f.documentDays} days and face photos for ${f.faceDays} days after the decision. ${f.recording ? `The user agreed that this call is recorded${f.recording.transcript ? " and written down" : ""}. That is kept for ${f.recording.days} days after the case ends. The user's own camera is not part of it.` : "This call is not recorded."} The full notice is on the screen of the first step.`,
+    privacy: `Photos and details are stored encrypted. Only authorised reviewers of ${f.platform} open them, and each view is recorded. Documents are kept for ${f.documentDays} days and face photos for ${f.faceDays} days after the decision. ${f.recording ? `The user agreed that this call is recorded${f.recording.transcript ? " and written down" : ""}. That is kept for ${f.recording.days} days after the case ends. The user's own camera is not part of it.` : "This call is not recorded."}${f.knows ? " In this conversation the assistant is given the details read from the document and the ones the user confirmed, so that it can go through them with the user; what is said goes to the services named in the notice." : ""}${f.watches ? ` While a camera is open here, software of ${f.platform} on its own server looks at the live picture to say what to improve; that picture is not stored and goes to no other company.` : ""} The full notice is on the screen of the first step.`,
     face_check: "Software compares the face photo, the movements and the document, and a person looks at the result and decides. It is optional: without it, a person arranges another way.",
     duration: "The verification usually takes a few minutes. How long the review takes depends on the reviewers; no time can be promised.",
     result: `A person at ${f.platform} reviews everything and decides. Neither the officer nor this call can say or influence the result. The user is told by ${f.platform}.`,

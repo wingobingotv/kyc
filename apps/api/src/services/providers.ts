@@ -48,6 +48,9 @@ export async function enginesFor(app: App, tenantId: string): Promise<Engines> {
   return checks === "person" ? notConfigured : app.engines;
 }
 
+/** Whether our own engine can look at a live camera picture for this platform. Where people do the checks, it does not. */
+export const looksLive = async (app: App, tx: Tx, tenantId: string): Promise<boolean> => app.engines.looks !== null && (await providerSettings(tx, tenantId)).checks !== "person";
+
 // ---- Whether they answer
 
 /** The same for every platform: keys belong to the server. No key is ever part of an answer. */

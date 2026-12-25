@@ -29,10 +29,10 @@ config = settings()
 server = AgentServer(num_idle_processes=1)
 
 
-async def hold(ctx: JobContext, api: OfficerApi, resumed: bool = False) -> EndReason | None:
+async def hold(ctx: JobContext, api: OfficerApi, resumed: bool = False, after_break: bool = False) -> EndReason | None:
     now, setup = await api.situation(), await api.setup()
     chat = now.mode == "chat"
-    officer = Officer(api, now, face(config, setup) if now.mode == "video" else None, partial(join, os.environ["LIVEKIT_URL"]), setup.officer, resumed)
+    officer = Officer(api, now, face(config, setup) if now.mode == "video" else None, partial(join, os.environ["LIVEKIT_URL"]), setup.officer, resumed, after_break)
     session: AgentSession[None] = (
         # Only the language model: no speech service hears or says anything in a chat. `manual`: there is no sound to find
         # a turn in, and the library's own choice would be a detector in LiveKit's cloud.
@@ -118,7 +118,7 @@ async def entrypoint(ctx: JobContext) -> None:
     async with OfficerApi(config.api_origin, brief["token"]) as api:
         reason: EndReason | None = "PROVIDER_FAILURE"
         try:
-            reason = await hold(ctx, api, bool(brief.get("resumed")))
+            reason = await hold(ctx, api, bool(brief.get("resumed")), bool(brief.get("after_break")))
         except CallOver:
             reason = None
         finally:

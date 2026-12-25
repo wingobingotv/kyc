@@ -14,7 +14,10 @@ export interface CallSettingsData {
   call_minutes: number;
   video_minutes: number;
   recording: { mode: "off" | "audio" | "video"; required: boolean; transcript: boolean; quality: "standard" | "low"; retention_days: number };
-  ready: { calls: boolean; faces: boolean; recording: boolean };
+  /** What the AI assistant is given and may do. It never decides, whatever is chosen. */
+  officer: { knows_details: boolean; camera_guidance: boolean; free_order: boolean };
+  /** `looks`: the server's own software can look at a live camera picture for this platform. */
+  ready: { calls: boolean; faces: boolean; recording: boolean; looks: boolean };
 }
 
 export function CallSettings(): ReactNode {
@@ -35,8 +38,9 @@ function Form({ saved }: { saved: CallSettingsData }): ReactNode {
   const { t, code } = useI18n();
   const api = useApi();
   const { form, change, submit, end } = useSettings(saved, ({ ready: _, ...rest }) => api.post<CallSettingsData>("/admin/settings/calls", rest));
-  const { recording, ready } = form;
+  const { recording, officer, ready } = form;
   const record = (part: Partial<CallSettingsData["recording"]>): void => change({ recording: { ...recording, ...part } });
+  const allow = (part: Partial<CallSettingsData["officer"]>): void => change({ officer: { ...officer, ...part } });
   const has = (mode: string): boolean => form.modes.includes(mode);
   const video = has("video") || has("hybrid");
   return (
@@ -59,6 +63,17 @@ function Form({ saved }: { saved: CallSettingsData }): ReactNode {
           {video ? <NumberField label={t("calls.videoMinutes")} hint={t("calls.videoMinutes.hint")} min={1} max={20} value={form.video_minutes} onChange={(video_minutes) => change({ video_minutes })} /> : null}
           {video ? <NumberField label={t("calls.weak")} hint={t("calls.weak.hint")} min={3} max={60} value={form.weak_network_seconds} onChange={(weak_network_seconds) => change({ weak_network_seconds })} /> : null}
         </div>
+      </section>
+      <section className={FORM}>
+        <h2 className="text-lg font-bold">{t("calls.officer")}</h2>
+        <p className="text-soft">{t("calls.officer.text")}</p>
+        <fieldset className="grid gap-2">
+          <legend className="sr-only">{t("calls.officer")}</legend>
+          <Choice type="checkbox" name="knows_details" checked={officer.knows_details} onChange={(knows_details) => allow({ knows_details })} title={t("calls.officer.details")} detail={t("calls.officer.details.detail")} />
+          <Choice type="checkbox" name="camera_guidance" checked={officer.camera_guidance} onChange={(camera_guidance) => allow({ camera_guidance })} title={t("calls.officer.camera")} detail={t("calls.officer.camera.detail")} />
+          <Choice type="checkbox" name="free_order" checked={officer.free_order} onChange={(free_order) => allow({ free_order })} title={t("calls.officer.order")} detail={t("calls.officer.order.detail")} />
+        </fieldset>
+        {officer.camera_guidance && !ready.looks ? <Notice tone="warn">{t("calls.officer.noLooks")}</Notice> : null}
       </section>
       <section className={FORM}>
         <h2 className="text-lg font-bold">{t("calls.recording")}</h2>

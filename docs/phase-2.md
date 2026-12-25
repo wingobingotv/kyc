@@ -32,6 +32,8 @@ There is no tool that finishes, skips, repeats or judges a step. So it makes no 
 | Language model provider | What the user said, as text, and the open step. Numbers of six digits and more are removed first |
 | Google's STUN servers | The user's network address, when the browser looks for a route. This is LiveKit's default |
 
+**Since 25 December 2026 (DEV-432)** this table holds only for a platform that has switched off "Knows the details of the document". Where it is on, which it is at first, the language model provider also gets the name, date of birth, document number and expiry date that were read from the document or confirmed by the user, and numbers are not removed; the speech provider gets them when the assistant says them. See `docs/phase-3.md`. Pictures, scores and reasons of reviewers are never sent, on any setting.
+
 Not sent: names, document data, pictures, typed details, scores, reasons of reviewers. The camera never enters the call; the user's ticket allows only the microphone. We store no sound and no text of a call, only its start, end, reason and the tools used.
 
 ## Different from the Phase 0 plan

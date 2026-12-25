@@ -11,7 +11,8 @@ import { addTenantKey, addWebhook, createTenant, revokeTenantKey, setCallSetting
 const USAGE = `
   tenant:create  --slug s --name n --login-url u --support-url u --return-origin o
   tenant:calls   --slug s [--modes guided,chat,voice,video,hybrid] [--hybrid-starts voice|video] [--fallback yes|no]
-                 [--weak-network-seconds n] [--call-minutes n] [--video-minutes n]     (shows the settings)
+                 [--weak-network-seconds n] [--call-minutes n] [--video-minutes n]
+                 [--officer-details yes|no] [--camera-guidance yes|no] [--free-order yes|no]  (shows the settings)
   tenant:recording --slug s [--mode off|audio|video] [--required yes|no] [--transcript yes|no]
                  [--quality standard|low] [--retention-days n]                         (shows the settings)
   key:add        --slug s --key-id id            (public key PEM on standard input)
@@ -21,7 +22,7 @@ const USAGE = `
 `;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "url", "email", "role", "modes", "hybrid-starts", "fallback", "weak-network-seconds", "call-minutes", "video-minutes", "mode", "required", "transcript", "quality", "retention-days"].map((n) => [n, { type: "string" as const }])),
+  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "url", "email", "role", "modes", "hybrid-starts", "fallback", "weak-network-seconds", "call-minutes", "video-minutes", "officer-details", "camera-guidance", "free-order", "mode", "required", "transcript", "quality", "retention-days"].map((n) => [n, { type: "string" as const }])),
 });
 const need = (name: string): string => {
   const value = values[name];
@@ -50,9 +51,12 @@ try {
           ...(values["weak-network-seconds"] ? { weakNetworkSeconds: Number(values["weak-network-seconds"]) } : {}),
           ...(values["call-minutes"] ? { callMinutes: Number(values["call-minutes"]) } : {}),
           ...(values["video-minutes"] ? { videoMinutes: Number(values["video-minutes"]) } : {}),
+          ...(values["officer-details"] ? { officerKnowsDetails: oneOf("officer-details", "yes", "no") } : {}),
+          ...(values["camera-guidance"] ? { cameraGuidance: oneOf("camera-guidance", "yes", "no") } : {}),
+          ...(values["free-order"] ? { freeOrder: oneOf("free-order", "yes", "no") } : {}),
         };
         const s = await setCallSettings(app, need("slug"), input);
-        say(`Call settings saved.\n  modes: ${s.modes.join(", ")}\n  hybrid starts with: ${s.hybridStartsWithVideo ? "video" : "voice"}\n  goes on by voice when the video fails: ${s.fallbackToVoice ? "yes" : "no"}\n  weak network after: ${s.weakNetworkSeconds} s\n  longest call: ${s.callMinutes} min, of that with video: ${s.videoMinutes} min`);
+        say(`Call settings saved.\n  modes: ${s.modes.join(", ")}\n  hybrid starts with: ${s.hybridStartsWithVideo ? "video" : "voice"}\n  goes on by voice when the video fails: ${s.fallbackToVoice ? "yes" : "no"}\n  weak network after: ${s.weakNetworkSeconds} s\n  longest call: ${s.callMinutes} min, of that with video: ${s.videoMinutes} min\n  the assistant is given the document's details: ${s.officerKnowsDetails ? "yes" : "no"}\n  our engine looks at the live camera for its hints: ${s.cameraGuidance ? "yes" : "no"}\n  a later step may come first: ${s.freeOrder ? "yes" : "no"}`);
         if (!app.rooms) say("No calls yet: LIVEKIT_PUBLIC_URL is empty.");
         else if (!app.config.faces && s.modes.some((m) => m === "video" || m === "hybrid")) say("No video yet: OFFICER_FACE is empty.");
       }

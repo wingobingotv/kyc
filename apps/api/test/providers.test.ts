@@ -139,11 +139,15 @@ describe("officers and services", () => {
 describe("calls and recording", () => {
   it("are set on a page with the same limits as on the command line", async () => {
     const now = (await manager.get("/v1/admin/settings/calls")).body;
-    expect(now).toMatchObject({ modes: ["guided", "voice"], recording: { mode: "off" }, ready: { calls: true } });
+    // What the officer is given is on, as the owner decided, until a platform switches it off. Nothing here can look at a camera.
+    expect(now).toMatchObject({ modes: ["guided", "voice"], recording: { mode: "off" }, officer: { knows_details: true, camera_guidance: true, free_order: true }, ready: { calls: true, looks: false } });
     const input = { ...now };
     delete input.ready;
     const saved = await manager.post("/v1/admin/settings/calls", { ...input, call_minutes: 15, recording: { ...input.recording, mode: "audio", transcript: true, retention_days: 30 } });
     expect(saved).toMatchObject({ status: 200, body: { call_minutes: 15, recording: { mode: "audio", transcript: true, retention_days: 30 } } });
+    expect((await manager.post("/v1/admin/settings/calls", { ...input, officer: { knows_details: false, camera_guidance: true, free_order: false } })).body.officer).toEqual({ knows_details: false, camera_guidance: true, free_order: false });
+    expect((await manager.post("/v1/admin/settings/calls", { ...input, officer: { knows_details: true } })).status).toBe(400);
+    expect((await manager.post("/v1/admin/settings/calls", { ...input, officer: { ...input.officer, may_approve: true } })).status).toBe(400);
     expect((await manager.post("/v1/admin/settings/calls", { ...input, modes: ["voice"] })).status).toBe(400);
     expect((await manager.post("/v1/admin/settings/calls", { ...input, recording: { ...input.recording, mode: "off", required: true } })).status).toBe(400);
   });

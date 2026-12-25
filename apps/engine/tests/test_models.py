@@ -76,3 +76,23 @@ def test_a_drawn_passport_is_read_and_its_missing_portrait_is_seen() -> None:
     changed = documents.read(passport("L898902C36UTO8408122F3204153ZE184226B<<<<<10"), "UT", "PASSPORT", "front", date(2026, 12, 24))
     assert "MRZ_CHECK_DIGIT_INVALID" in changed.codes
     assert documents.read(GREY, "UT", "PASSPORT", "front", date(2026, 12, 24)).problem == "NO_DOCUMENT"
+
+
+def test_a_live_frame_is_looked_at_and_never_read(people: People) -> None:
+    documents = Documents(Path(FOLDER or ""), people.faces)
+    black, white = np.zeros((360, 640, 3), np.uint8), np.full((360, 640, 3), 255, np.uint8)
+    for look in (people.look, lambda frame: documents.look(frame, "front")):
+        assert look(black) == "TOO_DARK" and look(white) == "TOO_BRIGHT"
+    assert people.look(GREY) == "FACE_NOT_VISIBLE"
+    assert documents.look(GREY, "front") == "NO_DOCUMENT"
+    # As a phone sends it: small, and with the table around the document.
+    table = np.full((720, 1280, 3), 90, np.uint8)
+    table[130:590, 310:970] = cv2.resize(passport(), (660, 460))
+    assert documents.look(table, "back") == "GOOD"
+    # The drawn passport has no photo, which is what the front is asked for.
+    assert documents.look(table, "front") == "NO_PORTRAIT"
+    far = np.full((720, 1280, 3), 90, np.uint8)
+    far[300:420, 560:730] = cv2.resize(passport(), (170, 120))
+    assert documents.look(far, "back") in ("TOO_FAR", "NO_DOCUMENT")
+    cut = np.ascontiguousarray(table[:, 330:])
+    assert documents.look(cut, "back") == "CROPPED"

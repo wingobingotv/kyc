@@ -2,11 +2,13 @@
 
 import base64
 import io
+import threading
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
 import av
+import cv2
 import numpy as np
 import pytest
 from starlette.testclient import TestClient
@@ -181,3 +183,43 @@ def test_errors_name_the_kind_and_never_the_content(caplog: pytest.LogCaptureFix
         answer = http.post("/v1/speech", json={"sound": base64.b64encode(as_wav(np.zeros(RATE, np.float32))).decode(), "language": "fa"}, headers=headers)
         assert answer.status_code == 500 and answer.json() == {"error": "FAILED"}
     assert "secret content" not in caplog.text
+
+
+def frame(side: int = 64) -> str:
+    return base64.b64encode(cv2.imencode(".jpg", np.full((side, side, 3), 128, np.uint8))[1].tobytes()).decode()
+
+
+def test_a_look_says_what_it_sees_and_takes_only_a_frame() -> None:
+    engine: Any = Fake()
+    engine.people = SimpleNamespace(look=lambda image: "FACE_TOO_FAR")
+    engine.documents = SimpleNamespace(look=lambda image, side: f"{side}:{image.shape[0]}")
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    with client(engine) as http:
+        assert http.post("/v1/look", json={"image": frame(), "subject": "face"}, headers=headers).json()["sight"] == "FACE_TOO_FAR"
+        assert http.post("/v1/look", json={"image": frame(), "subject": "back"}, headers=headers).json()["sight"] == "back:64"
+        assert http.post("/v1/look", json={"image": frame(), "subject": "hand"}, headers=headers).status_code == 400
+        # A photo is not a frame: it would take the time that the next look needs.
+        assert http.post("/v1/look", json={"image": frame(1300), "subject": "face"}, headers=headers).status_code == 400
+
+
+def test_a_look_that_finds_the_engine_busy_is_not_made() -> None:
+    engine: Any = Fake()
+    looking, go_on = threading.Event(), threading.Event()
+
+    def slow(_: Any) -> str:
+        looking.set()
+        go_on.wait(5)
+        return "GOOD"
+
+    engine.people = SimpleNamespace(look=slow)
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    with client(engine) as http:
+        answers: list[Any] = []
+        first = threading.Thread(target=lambda: answers.append(http.post("/v1/look", json={"image": frame(), "subject": "face"}, headers=headers).json()))
+        first.start()
+        assert looking.wait(5)
+        # Nothing waits in a queue: by the time its turn came, the picture would be another one.
+        assert http.post("/v1/look", json={"image": frame(), "subject": "face"}, headers=headers).json() == {"sight": None}
+        go_on.set()
+        first.join(5)
+        assert answers[0]["sight"] == "GOOD"

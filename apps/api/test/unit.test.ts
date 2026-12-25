@@ -6,7 +6,7 @@ import { isPublicAddress } from "../src/adapters/webhookSender.js";
 import { base32, hashPassword, open, seal, TenantCipher, totp, uuid, verifyPassword, verifyTotp } from "../src/core/crypto.js";
 import { INBOUND, OUTBOUND, readSignatureHeaders, signRequest, verifySignature } from "../src/core/signing.js";
 import { ageOn, asciiDigits, checkDocument, iranianNationalNumberValid, normalizeName, toIsoDate } from "../src/domain/document.js";
-import { afterFailedTry, canTransition, currentUserStep, EVENT_FOR_STATUS, readyToApprove, readyToSubmit, stepsToReopen, type ActorType, type CaseStatus } from "../src/domain/workflow.js";
+import { afterFailedTry, canTransition, currentUserStep, EVENT_FOR_STATUS, possibleSteps, readyToApprove, readyToSubmit, stepsToReopen, type ActorType, type CaseStatus } from "../src/domain/workflow.js";
 import { renderMail, type MailKind } from "../src/email/render.js";
 
 const STATUSES = Object.keys(EVENT_FOR_STATUS) as CaseStatus[];
@@ -33,6 +33,31 @@ describe("workflow", () => {
   });
   it("offers the first unfinished user step by position, and no background step", () => {
     expect(currentUserStep([{ type: "FACE_MATCHING", status: "PENDING", position: 0 }, { type: "DOCUMENT_BACK", status: "PENDING", position: 2 }, { type: "DOCUMENT_FRONT", status: "RETRY", position: 1 }])?.type).toBe("DOCUMENT_FRONT");
+  });
+  it("lets a later step come first only when everything it builds on is done", () => {
+    const TYPES = ["WELCOME", "DEVICE_CHECK", "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "FACE_MATCHING", "VIDEO_DECLARATION"];
+    const at = (done: string[], skipped: string[] = []): { id: string; type: string; status: "PASSED" | "PENDING" | "NOT_APPLICABLE"; position: number }[] =>
+      TYPES.map((type, position) => ({ id: type.toLowerCase(), type, position, status: done.includes(type) ? "PASSED" : skipped.includes(type) ? "NOT_APPLICABLE" : "PENDING" }));
+    const possible = (done: string[], skipped: string[] = []): string[] => possibleSteps(at(done, skipped)).map((s) => s.type);
+    // Nothing before the privacy notice, and no photo before the camera was tried and a document was chosen.
+    expect(possible([])).toEqual(["WELCOME"]);
+    expect(possible(["WELCOME"])).toEqual(["DEVICE_CHECK", "DOCUMENT_SELECTION"]);
+    expect(possible(["WELCOME", "DOCUMENT_SELECTION"])).toEqual(["DEVICE_CHECK"]);
+    expect(possible(["WELCOME", "DEVICE_CHECK"])).toEqual(["DOCUMENT_SELECTION", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS"]);
+    const start = ["WELCOME", "DEVICE_CHECK", "DOCUMENT_SELECTION"];
+    expect(possible(start)).toEqual(["DOCUMENT_FRONT", "DOCUMENT_BACK", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS"]);
+    // The details are read from both photos. A passport has no back, and that holds nothing up.
+    expect(possible([...start, "DOCUMENT_FRONT"])).not.toContain("DOCUMENT_ANALYSIS");
+    expect(possible([...start, "DOCUMENT_FRONT"], ["DOCUMENT_BACK"])).toEqual(["DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS"]);
+    // The declaration has the confirmed name in it and is compared with the face: both first. No background step, ever.
+    expect(possible([...start, "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS"])).toEqual(["ACTIVE_LIVENESS", "PASSIVE_LIVENESS"]);
+    expect(possible([...start, "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "PASSIVE_LIVENESS"])).toEqual(["ACTIVE_LIVENESS", "VIDEO_DECLARATION"]);
+    // The step that was chosen counts only while it is possible. Otherwise the order does.
+    expect(currentUserStep(at(start), "passive_liveness")?.type).toBe("PASSIVE_LIVENESS");
+    expect(currentUserStep(at(start), "video_declaration")?.type).toBe("DOCUMENT_FRONT");
+    expect(currentUserStep(at(start), "face_matching")?.type).toBe("DOCUMENT_FRONT");
+    expect(currentUserStep(at([...start, "PASSIVE_LIVENESS"]), "passive_liveness")?.type).toBe("DOCUMENT_FRONT");
+    expect(currentUserStep(at(start), null)?.type).toBe("DOCUMENT_FRONT");
   });
   it("hands over to a person when tries run out", () => {
     expect([afterFailedTry(4, 5), afterFailedTry(5, 5)]).toEqual(["RETRY", "NEEDS_REVIEW"]);

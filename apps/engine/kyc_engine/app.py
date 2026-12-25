@@ -35,6 +35,8 @@ log = logging.getLogger("kyc_engine")
 
 # A 12 MB video and a 12 MB picture, as base64.
 MAX_BODY = 34 * 1024 * 1024
+# A frame of the live picture is small. A larger one would take the time that the next one needs.
+MAX_FRAME_SIDE = 1280
 
 Body = dict[str, Any]
 
@@ -102,6 +104,13 @@ class Engine:
         outcome, seconds = self.people.watch(video, sound, image(body, "reference") if body.get("reference") else None, body.get("look") is True)
         return {**asdict(outcome), "seconds": seconds, "sound": base64.b64encode(as_wav(sound)).decode() if len(sound) else None}
 
+    def look(self, body: Body) -> Body:
+        subject = text(body, "subject", ("front", "back", "face"))
+        frame = image(body, "image")
+        if max(frame.shape[:2]) > MAX_FRAME_SIDE:
+            raise BadRequest("image")
+        return {"sight": self.people.look(frame) if subject == "face" else self.documents.look(frame, subject)}
+
     def words(self, body: Body) -> Body:
         return asdict(self.speech.write(sound_of(raw(body, "sound")), text(body, "language", ("fa", "ar", "en", "fr"))))
 
@@ -112,6 +121,9 @@ def create_app(token: str, make: Callable[[], Engine]) -> Starlette:
     engine: list[Engine] = []
     # Each picture takes every processor it can get. More at once only makes all of them slow.
     turns = CapacityLimiter(2)
+    # Looks at live pictures have a turn of their own, so that they never hold up a check. One that finds it taken is
+    # not made at all: by the time it could be, the picture has changed.
+    looks = CapacityLimiter(1)
 
     @asynccontextmanager
     async def ready(_: Starlette) -> AsyncIterator[None]:
@@ -130,7 +142,9 @@ def create_app(token: str, make: Callable[[], Engine]) -> Starlette:
                 body = json.loads(await request.body())
                 if not isinstance(body, dict):
                     raise BadRequest("body")
-                result = await to_thread.run_sync(work, engine[0], body, limiter=turns)
+                if work is Engine.look and not looks.available_tokens:
+                    return JSONResponse({"sight": None})
+                result = await to_thread.run_sync(work, engine[0], body, limiter=looks if work is Engine.look else turns)
             except (BadImage, BadMedia):
                 return JSONResponse({"error": "UNREADABLE_FILE"}, 422)
             except ValueError as err:
@@ -154,6 +168,7 @@ def create_app(token: str, make: Callable[[], Engine]) -> Starlette:
         "genuine": Engine.genuine,
         "declaration": Engine.declaration,
         "speech": Engine.words,
+        "look": Engine.look,
     }
     return Starlette(routes=[Route("/healthz", health), *(Route(f"/v1/{name}", answer(f), methods=["POST"]) for name, f in work.items())], lifespan=ready)
 

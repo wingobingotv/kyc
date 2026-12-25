@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from .faces import Face, Faces, Image, Movement, Vector, sharpness
+from .faces import Face, Faces, Image, Movement, Vector, light, sharpness
 from .speech import RATE, BadMedia, Sound
 
 THRESHOLDS = "2026-12-24"
@@ -28,6 +28,10 @@ MIN_EYES = 32.0
 MIN_SHARPNESS = 6.0
 # A second face only counts when it is about as near as the first: a picture on the wall does not.
 SECOND_FACE = 0.3
+# For a look at the live picture, which comes in any size: the eyes at least this far apart, as a share of the shorter
+# side, and their middle not further from the middle of the oval than this. Starting values for a hint, not for a check.
+NEAR = 0.08
+OFF_CENTRE = 0.22
 
 Verdict = Literal["PASS", "FAIL", "INCONCLUSIVE"]
 Action = Literal["TURN_LEFT", "TURN_RIGHT", "LOOK_UP", "OPEN_MOUTH", "SMILE"]
@@ -113,6 +117,27 @@ class People:
             if one is not None and other is not None and (same := float(one @ other)) < DIFFERENT:
                 return Outcome("FAIL", same, ["PERSON_CHANGED"], problem="FACE_NOT_VISIBLE")
         return Outcome("PASS", reached)
+
+    # ---- The live picture
+
+    def look(self, image: Image) -> str:
+        """For a frame of the live picture, many times a minute: whether one face is in it, near enough and straight. Nobody
+        is recognised and nothing is judged: the photo that is taken is checked in full."""
+        if wrong := light(image):
+            return wrong
+        found = self.faces.detect(image)
+        if not found:
+            return "FACE_NOT_VISIBLE"
+        face = found[0]
+        if len(found) > 1 and found[1].area > SECOND_FACE * face.area:
+            return "MORE_THAN_ONE_FACE"
+        h, w = image.shape[:2]
+        if face.eyes < NEAR * min(h, w):
+            return "FACE_TOO_FAR"
+        if turned(face) > 0.25:
+            return "FACE_TURNED"
+        x, y = face.points[:2].mean(0)
+        return "FACE_OFF_CENTRE" if abs(x / w - 0.5) > OFF_CENTRE or abs(y / h - 0.45) > OFF_CENTRE else "GOOD"
 
     # ---- Signs of a photo, a screen or a mask
 

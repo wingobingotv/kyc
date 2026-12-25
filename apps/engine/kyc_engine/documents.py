@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
 
-from .faces import Faces, Image
+from .faces import Faces, Image, light
 from .mrz import Mrz, parse
 
 # Lines below this are neither used nor reported: a wrong value in the form is worse than an empty one.
@@ -22,6 +22,8 @@ MIN_CONFIDENCE_CHECKED = 0.6
 # Starting values, not calibrated. Each only asks for a better photo, and after a few tries a person looks.
 MAX_TILT = 20.0
 GLARE_SHARE = (0.015, 0.5)
+# For a look at the live picture. Text that covers less of it than this belongs to a document that is held too far away.
+FAR = 0.1
 EDITORS = re.compile(r"photoshop|gimp|lightroom|snapseed|picsart|canva|affinity|pixelmator|facetune", re.I)
 
 DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
@@ -103,6 +105,12 @@ class Documents:
         self._latin = reader(LangRec.LATIN, "text_latin.onnx")
         self._arabic = reader(LangRec.ARABIC, "text_arabic.onnx")
         self._lock = Lock()
+        # Only finds where text is and never reads it. Its own, so that a look does not wait for a reading, or change how one is made.
+        self._finder = RapidOCR(params={
+            "Global.log_level": "error", "Global.use_cls": False, "Global.use_rec": False, "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+            "Det.ocr_version": OCRVersion.PPOCRV5, "Det.model_type": ModelType.MOBILE, "Det.model_path": str(models / "text_find.onnx"),
+        })
+        self._finding = Lock()
 
     def lines(self, image: Image, arabic: bool) -> list[Line]:
         with self._lock:
@@ -111,6 +119,36 @@ class Documents:
         if result.boxes is None or result.txts is None or result.scores is None:
             return []
         return [Line(t, float(s), np.asarray(b)) for t, s, b in zip(result.txts, result.scores, result.boxes, strict=True)]
+
+    def found(self, image: Image) -> list[Line]:
+        """Where text is, without what it says."""
+        with self._finding:
+            result: Any = self._finder(image)
+        return [] if result.boxes is None else [Line("", 1.0, np.asarray(box)) for box in result.boxes]
+
+    def look(self, image: Image, side: str) -> str:
+        """For a frame of the live picture, many times a minute: whether a document is in it and how it lies. Nothing is read,
+        and this judges no photo: the one that is taken is read in full."""
+        if wrong := light(image):
+            return wrong
+        portrait = False
+        if side == "front":
+            # However the phone is held. A face is only found the right way up.
+            for turns in range(4):
+                turned = np.ascontiguousarray(np.rot90(image, turns))
+                if self._faces.detect(turned):
+                    image, portrait = turned, True
+                    break
+        lines = self.found(image)
+        if not portrait and sum(np.ptp(line.box[:, 1]) > 1.5 * np.ptp(line.box[:, 0]) for line in lines) > len(lines) / 2:
+            # Lines of text are wide. Where they are tall, the document lies on its side.
+            image = np.ascontiguousarray(np.rot90(image))
+            lines = self.found(image)
+        problem = self._problem(image, lines, portrait, side)
+        if problem:
+            return problem
+        _, _, width, height = cv2.boundingRect(np.concatenate([line.box for line in lines]).astype(np.float32))
+        return "TOO_FAR" if width * height < FAR * image.shape[0] * image.shape[1] else "GOOD"
 
     def upright(self, image: Image, side: str) -> tuple[Image, bool]:
         """The picture the right way up, and whether it shows a portrait."""

@@ -2,9 +2,9 @@ import { randomInt } from "node:crypto";
 import type { Action } from "../adapters/engines.js";
 import { ApiError, forTenant, publicId, type App, type Tx } from "../core/app.js";
 import { uuid } from "../core/crypto.js";
-import { afterFailedTry, currentUserStep } from "../domain/workflow.js";
+import { afterFailedTry } from "../domain/workflow.js";
 import type { LivenessChallenge, Step } from "../gen/client.js";
-import { loadCase } from "./cases.js";
+import { loadCase, stepNow } from "./cases.js";
 import { addEvidence, checkImage, dropObject, readObject, storeObject } from "./evidence.js";
 import { enginesFor } from "./providers.js";
 import { onCurrentStep, orNull, recordResult, setStep, type UserContext } from "./journey.js";
@@ -73,8 +73,8 @@ export interface MovementReply { accepted: boolean; problem: string | null; fini
 export async function submitMovement(app: App, user: UserContext, stepId: string, sheet: Buffer): Promise<MovementReply> {
   const { step, challenge, first } = await forTenant(app, user.tenant.id, async (tx) => {
     const c = await loadCase(tx, user.session.caseId);
-    const current = currentUserStep(c.steps);
-    if (c.status !== "IN_PROGRESS" || current?.id !== stepId || current.type !== "ACTIVE_LIVENESS") throw new ApiError(409, "STEP_NOT_ACTIVE", "This is not the current step.");
+    const current = await stepNow(tx, c);
+    if (current?.id !== stepId || current.type !== "ACTIVE_LIVENESS") throw new ApiError(409, "STEP_NOT_ACTIVE", "This is not the current step.");
     const open = await tx.livenessChallenge.findFirst({ where: { stepId, sessionId: user.session.id, answeredAt: null, expiresAt: { gt: app.now() } } });
     if (!open || app.now().getTime() - open.createdAt.getTime() < SOONEST_MS) throw new ApiError(409, "CHALLENGE_EXPIRED", "Ask for a movement first.");
     return { step: current, challenge: open, first: open.position > 1 ? await tx.evidence.findFirst({ where: { stepId, kind: "LIVENESS_1", supersededAt: null } }) : null };

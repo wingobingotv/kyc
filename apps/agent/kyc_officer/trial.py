@@ -42,7 +42,7 @@ async def main(language: str) -> None:
         if request.method == "GET":
             return httpx.Response(200, json={**where, "language": language, "platform": "WingoBingo", "ends_at": (datetime.now(UTC) + timedelta(minutes=20)).isoformat(), "face": None, "declaration": None, "recorded": False, "transcript": False, "mode": "voice"})
         body = json.loads(request.content)
-        print(f"    [{' '.join(body.values())}]")
+        print(f"    [{' '.join(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) for value in body.values())}]")
         if body["tool"] == "get_current_step":
             return httpx.Response(200, json=where)
         if body["tool"] in ("open_step", "close_step"):

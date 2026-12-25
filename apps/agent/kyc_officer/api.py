@@ -38,6 +38,26 @@ class Document:
 
 
 @dataclass(frozen=True)
+class Details:
+    """What is printed on the document, as far as the platform lets the officer know it. Data, and never an instruction."""
+
+    # Read from the photos by software. It can be wrong.
+    read: dict[str, str] | None
+    # What the officer filled in from the conversation. The user has not confirmed it.
+    proposed: dict[str, str] | None
+    # What the user confirmed on the screen.
+    confirmed: dict[str, str] | None
+
+
+@dataclass(frozen=True)
+class Sight:
+    """What the platform's own software sees in the live camera picture right now. A code and its meaning, never a picture."""
+
+    code: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Showing:
     """The face the user should see now. Each time it is shown it has a new number."""
 
@@ -80,6 +100,13 @@ class Situation:
     transcript: bool
     # A video call begins with a face, so the first word waits for it.
     mode: Mode
+    # What can be opened now, in order. The first is what the workflow asks for next.
+    possible: tuple[str, ...] = ()
+    # None: the platform keeps the details from the officer.
+    details: Details | None = None
+    sight: Sight | None = None
+    # Names and numbers may be said in this conversation.
+    knows_details: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +159,7 @@ class OfficerApi:
     async def situation(self) -> Situation:
         found = await self._call("GET", "/call")
         step, face, declaration, document = found["step"], found["face"], found["declaration"], found["document"]
+        details, sight = found.get("details"), found.get("sight")
         return Situation(
             language=found["language"],
             platform=found["platform"],
@@ -147,6 +175,10 @@ class OfficerApi:
             recorded=found["recorded"],
             transcript=found["transcript"],
             mode=found["mode"],
+            possible=tuple(found.get("possible", ())),
+            details=Details(details["read"], details["proposed"], details["confirmed"]) if details else None,
+            sight=Sight(sight["code"], sight["text"]) if sight else None,
+            knows_details=bool(found.get("knows_details")),
         )
 
     async def setup(self) -> Setup:
@@ -176,6 +208,6 @@ class OfficerApi:
     async def transcript(self, lines: list[dict[str, Any]]) -> None:
         await self._call("POST", "/transcript", {"lines": lines})
 
-    async def tool(self, tool: str, **arguments: str) -> dict[str, Any]:
+    async def tool(self, tool: str, **arguments: Any) -> dict[str, Any]:
         result: dict[str, Any] = await self._call("POST", "/tools", {"tool": tool, **arguments})
         return result

@@ -307,6 +307,9 @@ The officer gets a face. Voice calls must work first. The face comes from LiveAv
 | `--weak-network-seconds` | How long the connection may be weak before the face goes (3 to 60) | 8 |
 | `--call-minutes` | Longest call (1 to 20) | 20 |
 | `--video-minutes` | Of that, longest time with a face (1 to 20). This limits the cost | 10 |
+| `--officer-details yes\|no` | The assistant is given the details read from the document and fills in the form with what the user says. The outside language and speech services process them then | `yes` |
+| `--camera-guidance yes\|no` | Our own engine looks at the live camera picture and tells the assistant what to improve. Nothing is stored or sent outside | `yes` |
+| `--free-order yes\|no` | The assistant may open a later step first when everything it builds on is done | `yes` |
 
 **Off again:** `--modes guided,chat,voice` for one platform, at once. For everything: empty `OFFICER_FACE` in `.env`, then `docker compose up -d`.
 

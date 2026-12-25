@@ -92,6 +92,77 @@ LINES: dict[str, Lines] = {
 }
 
 
+# What the officer says about the live camera picture, by the code that the platform's own software gives it (SIGHT_GUIDE
+# in the API). Approved like the lines above, and not generated: a hint has to come at once and mean one thing. None of
+# them says that the officer sees anything.
+HINTS: dict[str, dict[str, str]] = {
+    "fa": {
+        "GOOD": "خوبه؛ همین‌طور ثابت نگه دارید و عکس رو بگیرید.",
+        "TOO_DARK": "تصویر تاریکه؛ لطفاً نور رو بیشتر کنید یا نزدیک پنجره برید.",
+        "TOO_BRIGHT": "نور خیلی زیاده؛ لطفاً از نور مستقیم فاصله بگیرید.",
+        "NO_DOCUMENT": "مدرک هنوز توی تصویر دیده نمی‌شه؛ لطفاً وسط کادر بذاریدش.",
+        "TOO_FAR": "مدرک دوره؛ لطفاً نزدیک‌ترش بیارید تا کادر رو پر کنه.",
+        "CROPPED": "یه قسمت از مدرک بیرون از تصویره؛ هر چهار گوشه باید توی کادر باشه.",
+        "TILTED": "مدرک کج افتاده؛ لطفاً دوربین رو صاف بالای مدرک نگه دارید.",
+        "GLARE": "نور روی مدرک افتاده؛ یه کم کجش کنید یا از چراغ فاصله بگیرید.",
+        "NO_PORTRAIT": "عکس روی مدرک دیده نمی‌شه؛ لطفاً همون رویی رو نشون بدید که عکس داره.",
+        "FACE_NOT_VISIBLE": "صورتتون توی تصویر دیده نمی‌شه؛ لطفاً دوربین رو هم‌سطح چشم‌هاتون نگه دارید.",
+        "MORE_THAN_ONE_FACE": "بیشتر از یه نفر توی تصویره؛ لطفاً فقط خودتون توی کادر باشید.",
+        "FACE_TOO_FAR": "صورتتون دوره؛ لطفاً نزدیک‌تر بیاید تا بیضی رو پر کنه.",
+        "FACE_TURNED": "لطفاً مستقیم به دوربین نگاه کنید.",
+        "FACE_OFF_CENTRE": "لطفاً صورتتون رو وسط بیضی بیارید.",
+    },
+    "ar": {
+        "GOOD": "ممتاز، اثبت هكذا والتقط الصورة.",
+        "TOO_DARK": "الصورة معتمة، زِد الإضاءة من فضلك أو اقترب من نافذة.",
+        "TOO_BRIGHT": "الإضاءة قوية جداً، ابتعد عن الضوء المباشر من فضلك.",
+        "NO_DOCUMENT": "المستند لا يظهر في الصورة بعد، ضعه في وسط الإطار من فضلك.",
+        "TOO_FAR": "المستند بعيد، قرّبه حتى يملأ الإطار من فضلك.",
+        "CROPPED": "جزء من المستند خارج الصورة، يجب أن تظهر الزوايا الأربع في الإطار.",
+        "TILTED": "المستند مائل، أمسك الكاميرا مستقيمة فوقه من فضلك.",
+        "GLARE": "هناك انعكاس للضوء على المستند، أمِله قليلاً أو ابتعد عن المصباح.",
+        "NO_PORTRAIT": "الصورة الشخصية على المستند لا تظهر، اعرض الوجه الذي فيه الصورة من فضلك.",
+        "FACE_NOT_VISIBLE": "وجهك لا يظهر في الصورة، أمسك الكاميرا بمستوى عينيك من فضلك.",
+        "MORE_THAN_ONE_FACE": "يظهر أكثر من شخص في الصورة، يجب أن تكون وحدك في الإطار.",
+        "FACE_TOO_FAR": "وجهك بعيد، اقترب حتى يملأ الشكل البيضاوي من فضلك.",
+        "FACE_TURNED": "انظر إلى الكاميرا مباشرة من فضلك.",
+        "FACE_OFF_CENTRE": "ضع وجهك في وسط الشكل البيضاوي من فضلك.",
+    },
+    "en": {
+        "GOOD": "That looks good. Hold still and take the photo.",
+        "TOO_DARK": "The picture is too dark. Please turn on a light or move to a window.",
+        "TOO_BRIGHT": "The picture is too bright. Please move away from direct light.",
+        "NO_DOCUMENT": "The document isn't in the picture yet. Please put it in the middle of the frame.",
+        "TOO_FAR": "The document is too far away. Please bring it closer, until it fills the frame.",
+        "CROPPED": "Part of the document is outside the picture. All four corners need to be in the frame.",
+        "TILTED": "The document is at an angle. Please hold the camera straight above it.",
+        "GLARE": "There's a reflection on the document. Tilt it a little, or move away from the lamp.",
+        "NO_PORTRAIT": "The photo on the document isn't visible. Please show the side with the photo.",
+        "FACE_NOT_VISIBLE": "Your face isn't in the picture. Please hold the camera at eye level.",
+        "MORE_THAN_ONE_FACE": "There's more than one person in the picture. Please make sure only you are in the frame.",
+        "FACE_TOO_FAR": "Your face is too far away. Please come closer, until it fills the oval.",
+        "FACE_TURNED": "Please look straight at the camera.",
+        "FACE_OFF_CENTRE": "Please move your face into the middle of the oval.",
+    },
+    "fr": {
+        "GOOD": "C'est bien. Ne bougez plus et prenez la photo.",
+        "TOO_DARK": "L'image est trop sombre. Allumez une lumière ou approchez-vous d'une fenêtre, s'il vous plaît.",
+        "TOO_BRIGHT": "L'image est trop claire. Éloignez-vous de la lumière directe, s'il vous plaît.",
+        "NO_DOCUMENT": "Le document n'apparaît pas encore à l'image. Placez-le au centre du cadre, s'il vous plaît.",
+        "TOO_FAR": "Le document est trop loin. Rapprochez-le jusqu'à ce qu'il remplisse le cadre, s'il vous plaît.",
+        "CROPPED": "Une partie du document est hors de l'image. Les quatre coins doivent être dans le cadre.",
+        "TILTED": "Le document est de travers. Tenez l'appareil bien droit au-dessus, s'il vous plaît.",
+        "GLARE": "Il y a un reflet sur le document. Inclinez-le un peu ou éloignez-vous de la lampe.",
+        "NO_PORTRAIT": "La photo du document n'est pas visible. Montrez le côté avec la photo, s'il vous plaît.",
+        "FACE_NOT_VISIBLE": "Votre visage n'apparaît pas à l'image. Tenez l'appareil à hauteur des yeux, s'il vous plaît.",
+        "MORE_THAN_ONE_FACE": "Il y a plus d'une personne à l'image. Vous devez être seul dans le cadre.",
+        "FACE_TOO_FAR": "Votre visage est trop loin. Approchez-vous jusqu'à ce qu'il remplisse l'ovale, s'il vous plaît.",
+        "FACE_TURNED": "Regardez bien la caméra en face, s'il vous plaît.",
+        "FACE_OFF_CENTRE": "Placez votre visage au centre de l'ovale, s'il vous plaît.",
+    },
+}
+
+
 def short(language: str) -> str:
     """"fa-IR" and "fa" are one language here."""
     found = language.lower().split("-")[0]
@@ -116,7 +187,8 @@ def without_numbers(text: str, mark: str = "[number removed]") -> str:
 
 
 def for_model(chat: llm.ChatContext) -> llm.ChatContext:
-    """The conversation as the language model may see it. The original is left alone."""
+    """The conversation as the language model may see it where the platform keeps the user's details from the officer.
+    The original is left alone."""
     items: list[llm.ChatItem] = []
     for item in chat.items:
         if isinstance(item, llm.ChatMessage) and item.role in ("user", "assistant"):

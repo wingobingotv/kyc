@@ -129,6 +129,12 @@ class Faces:
         )
 
 
+def light(image: Image) -> str | None:
+    """Of a frame of the live picture: what is wrong with its light, if anything. The limits of the page's own hint."""
+    mean = float(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).mean())
+    return "TOO_DARK" if mean < 50 else "TOO_BRIGHT" if mean > 225 else None
+
+
 def sharpness(image: Image) -> float:
     """Of a face brought to one size, so that pictures of different size can be compared."""
     return float(cv2.Laplacian(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), cv2.CV_64F).std())

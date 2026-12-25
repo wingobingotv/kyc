@@ -181,7 +181,7 @@ function useEntry(): { what: (e: TimelineEntry) => string; detail: (e: TimelineE
   }, [code]);
   const detail = useCallback(({ type, data }: TimelineEntry): string => [
     data.step ? code("step", data.step) : null, data.status ? code(type.startsWith("recording.") ? "recording" : "stepStatus", data.status) : null, data.error ? code("recordingError", data.error) : null, data.code ? code("code", data.code) : null,
-    ...(data.steps ?? []).map((s) => code("step", s)), data.reason_code ? (["why", "escalation", "reason"].map((group) => code(group, data.reason_code!)).find((text) => text !== data.reason_code) ?? data.reason_code) : null,
+    ...(data.steps ?? []).map((s) => code("step", s)), ...(data.fields ?? []).map((f) => code("field", f)), data.reason_code ? (["why", "escalation", "reason"].map((group) => code(group, data.reason_code!)).find((text) => text !== data.reason_code) ?? data.reason_code) : null,
   ].filter(Boolean).join(" · "), [code]);
   return { what, detail };
 }

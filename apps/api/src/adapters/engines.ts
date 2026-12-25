@@ -48,12 +48,23 @@ export interface VideoWatcher {
   /** With `look` false no face is examined: the user declined that. */
   watch(video: Buffer, selfie: Buffer | null, look: boolean): Promise<WatchedVideo>;
 }
+/** What a live camera picture is held up for: a side of the document, or the user's face. */
+export type Subject = "front" | "back" | "face";
+export interface LiveLook {
+  /**
+   * A code for what a small frame of the live picture shows, or null when the engine has no time for it now. It is a
+   * hint for the officer to pass on. It judges no photo and is kept nowhere.
+   */
+  look(frame: Buffer, subject: Subject): Promise<string | null>;
+}
 export interface Engines {
   documents: DocumentReader;
   faces: FaceMatcher;
   movements: ActiveLiveness;
   genuineness: PassiveLiveness;
   videos: VideoWatcher;
+  /** Null: nothing here can look at a live picture. */
+  looks: LiveLook | null;
 }
 
 const nothing: EngineOutcome = { verdict: "NOT_CONFIGURED", score: null, engine: "none", engineVersion: null, modelVersion: null, thresholdVersion: null, codes: [], quality: null, problem: null };
@@ -64,6 +75,7 @@ export const notConfigured: Engines = {
   movements: { movement: async () => nothing },
   genuineness: { genuine: async () => nothing },
   videos: { watch: async () => ({ outcome: nothing, seconds: 0, sound: null }) },
+  looks: null,
 };
 
 export interface Spoken {
@@ -128,6 +140,8 @@ export function ownEngine(url: string, token: string, send: typeof fetch = fetch
           return { outcome: outcomeOf(a), seconds: a.seconds, sound: a.sound ? Buffer.from(a.sound, "base64") : null };
         },
       },
+      // Short: a look that comes late is about a picture that is gone.
+      looks: { look: async (frame, subject) => (await ask<{ sight: string | null }>("look", { image: b64(frame), subject }, 4)).sight },
     },
     speech: {
       write: async (wav, language) => {

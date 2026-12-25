@@ -45,6 +45,7 @@ beforeEach(async () => {
     movements: { movement: () => ask("movements", () => outcome(say.movement)) },
     genuineness: { genuine: () => ask("genuineness", () => outcome({ verdict: "INCONCLUSIVE", codes: ["NOT_CLEAR"], ...say.genuine })) },
     videos: { watch: (_v, _s, look) => ask(look ? "videos" : "videos without looking", () => ({ outcome: outcome(say.video), seconds: 9, sound: say.sound })) },
+    looks: null,
   };
   w.app.engines = engines;
   w.app.speech = {

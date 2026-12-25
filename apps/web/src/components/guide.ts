@@ -5,6 +5,9 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 export type Advice = "dark" | "bright" | "still" | "blurred" | "good";
 const LOOK_EVERY = 300;
 const WIDTH = 480;
+/** How often a picture goes to the server for the AI officer, and how large: enough to find a document or a face in it. */
+const SEND_EVERY = 1500;
+const SENT_SIDE = 960;
 
 /** Loose limits, like the server's own (QUALITY in the API). The server decides; this only saves the user a round trip. */
 export function advise(now: Uint8Array, before: Uint8Array | null, width: number, height: number): Advice {
@@ -73,4 +76,32 @@ export function useGuide(video: RefObject<HTMLVideoElement | null>, on: boolean,
     };
   }, [video, on]);
   return shown;
+}
+
+/**
+ * For the AI officer: sends the live picture, made small, every moment or so, one at a time. The platform's own software
+ * looks at it and tells the officer in words what it shows. A picture that does not arrive is simply not looked at.
+ */
+export function useLooks(video: RefObject<HTMLVideoElement | null>, on: boolean, send: (frame: Blob) => Promise<unknown>): void {
+  const act = useRef(send);
+  useEffect(() => { act.current = send; });
+  useEffect(() => {
+    if (!on) return;
+    const canvas = document.createElement("canvas");
+    let busy = false;
+    const timer = setInterval(() => {
+      const from = video.current;
+      if (busy || document.hidden || !from?.videoWidth) return;
+      busy = true;
+      const scale = Math.min(1, SENT_SIDE / Math.max(from.videoWidth, from.videoHeight));
+      canvas.width = Math.round(from.videoWidth * scale);
+      canvas.height = Math.round(from.videoHeight * scale);
+      canvas.getContext("2d")!.drawImage(from, 0, 0, canvas.width, canvas.height);
+      new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.7))
+        .then((frame) => (frame ? act.current(frame) : null))
+        .catch(() => null)
+        .finally(() => { busy = false; });
+    }, SEND_EVERY);
+    return () => clearInterval(timer);
+  }, [video, on]);
 }

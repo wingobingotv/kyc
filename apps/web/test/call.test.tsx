@@ -56,7 +56,7 @@ let filming = false;
 let taken = false;
 /** As wide as a computer, where the assistant stands beside the step. Otherwise a phone, where it can be made small. */
 let wide = true;
-const OFFER: CallOffer = { start: "voice", modes: [{ mode: "chat", recording: null }, { mode: "voice", recording: null }, { mode: "video", recording: null }], ready: true, agreed: false, weak_network_seconds: 8 };
+const OFFER: CallOffer = { start: "voice", modes: [{ mode: "chat", recording: null }, { mode: "voice", recording: null }, { mode: "video", recording: null }], ready: true, agreed: false, knows: false, watches: false, weak_network_seconds: 8 };
 let offer: CallOffer | null = OFFER;
 /** The AI officer leads and has opened nothing: the assistant has the page to itself. */
 let alone = false;
@@ -218,7 +218,7 @@ it("stops cleanly when the user hangs up while it is still connecting", async ()
 it("starts by itself what the platform asked for, once the user has agreed to it", async () => {
   expect(asked).toEqual([]);
   // Not agreed yet: it waits, and what it does with the user's words is there to read.
-  expect(page.textContent).toMatch(/not a person.*outside language service.*Do not say or write numbers.*We do not record.*optional/s);
+  expect(page.textContent).toMatch(/not a person.*Do not say or write numbers.*outside language service.*We do not record.*optional/s);
   expect(buttons()).toEqual(["Chat", "Voice call", "Video call"]);
   offer = { ...OFFER, start: "video", agreed: true };
   await draw();
@@ -229,7 +229,7 @@ it("starts by itself what the platform asked for, once the user has agreed to it
 it("asks for the agreement before a first session, where it was not given with the privacy notice", async () => {
   await press("Video call");
   expect(asked).toEqual([]);
-  expect(page.querySelector("dialog")!.textContent).toMatch(/not a person.*In a video call.*Do not say or write numbers.*optional/s);
+  expect(page.querySelector("dialog")!.textContent).toMatch(/not a person.*Do not say or write numbers.*In a video call.*optional/s);
   await press("Close");
   expect([asked, page.querySelector("dialog")]).toEqual([[], null]);
   await first("Video call");
@@ -717,7 +717,7 @@ it("does not start a call while the user is filmed", async () => {
 
 // ---- The privacy notice
 
-const STEP: CurrentStep = { id: "stp_1", type: "WELCOME", problem: null, checking: false, opened: false, suggested: null };
+const STEP: CurrentStep = { id: "stp_1", type: "WELCOME", problem: null, checking: false, opened: false, suggested: null, proposed: null, watched: false };
 const welcome = async (view: Partial<Verification>): Promise<() => void> => {
   const next = vi.fn(async () => undefined);
   const whole = { platform: { name: "Example" }, account: "sara", due_at: null, retention_days: { face: 30, documents: 90 }, steps: [], call: null, ...view } as unknown as Verification;
@@ -730,10 +730,16 @@ const welcome = async (view: Partial<Verification>): Promise<() => void> => {
 };
 it("says with the privacy notice what the assistant does, and starts it on a yes", async () => {
   const next = await welcome({ call: { ...OFFER, start: "video", ready: false } });
-  expect(page.textContent).toMatch(/AI assistant.*not a person.*In a chat.*In a voice call.*In a video call.*your own camera picture stays on your device.*optional/s);
+  expect(page.textContent).toMatch(/AI assistant.*not a person.*It is not given the details of your document\. Do not say or write numbers.*It cannot see your camera or your photos\.In a chat.*In a voice call.*In a video call.*your own camera picture stays on your device.*optional/s);
+  expect(page.textContent).not.toContain("our own software");
   await press("I agree, start the video call");
   expect(asked).toEqual(['/me/steps/stp_1/consents {"privacy":true,"biometric":false,"assistant":true,"language":"en"}']);
   expect(next).toHaveBeenCalled();
+});
+it("says what the assistant is given where the platform lets it know the details and has the camera picture looked at", async () => {
+  await welcome({ call: { ...OFFER, ready: false, knows: true, watches: true } });
+  expect(page.textContent).toMatch(/It is given the details that software read from your document.*nothing counts until you have checked and confirmed it on the page yourself.*outside services named below.*our own software on our own servers looks at the live picture.*not stored and are not sent to any other company\.In a chat/s);
+  expect(page.textContent).not.toContain("Do not say or write numbers");
 });
 it("goes on without the assistant on a no, and says nothing of it where there is none", async () => {
   await welcome({ call: { ...OFFER, ready: false } });
@@ -748,7 +754,7 @@ it("goes on without the assistant on a no, and says nothing of it where there is
 
 // ---- The AI officer leads
 
-const CHOICE: CurrentStep = { id: "stp_2", type: "DOCUMENT_SELECTION", problem: null, checking: false, opened: false, suggested: null };
+const CHOICE: CurrentStep = { id: "stp_2", type: "DOCUMENT_SELECTION", problem: null, checking: false, opened: false, suggested: null, proposed: null, watched: false };
 const VIEW = {
   case_id: "case_1", status: "IN_PROGRESS", language: "en", due_at: null, account: "sara", platform: { name: "Example", support_url: "https://example.test/help", return_url: "https://example.test", login_url: "https://example.test/login" },
   retention_days: { face: 30, documents: 90 }, documents: [{ type: "NATIONAL_ID", back: true }, { type: "PASSPORT", back: false }], document: null, reading: null, declaration: null,
@@ -796,7 +802,7 @@ it("shows the officer alone while it leads, and of a step only what the officer 
   expect(asked).toHaveLength(1);
 
   // The user confirms there. The step is done, so its interface is gone, and the officer is alone again.
-  verification = { ...VIEW, document: { country: "IR", type: "PASSPORT" }, current_step: { id: "stp_3", type: "DOCUMENT_ANALYSIS", problem: null, checking: false, opened: false, suggested: null } };
+  verification = { ...VIEW, document: { country: "IR", type: "PASSPORT" }, current_step: { id: "stp_3", type: "DOCUMENT_ANALYSIS", problem: null, checking: false, opened: false, suggested: null, proposed: null, watched: false } };
   await press("Continue");
   expect(asked.at(-1)).toBe('/me/steps/stp_2/document {"country":"IR","type":"PASSPORT"}');
   expect(page.textContent).not.toContain(QUESTION);

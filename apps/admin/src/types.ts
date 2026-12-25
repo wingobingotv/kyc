@@ -68,7 +68,7 @@ export interface SpokenDeclaration {
   sentence_heard: boolean | null;
 }
 export interface SupportRequest { id: string; kind: string; at: string; handled_at: string | null }
-export interface TimelineEntry { id: string; type: string; actor: string; data: { step?: string; status?: string; code?: string | null; reason_code?: string; steps?: string[]; error?: string }; at: string }
+export interface TimelineEntry { id: string; type: string; actor: string; data: { step?: string; status?: string; code?: string | null; reason_code?: string; steps?: string[]; error?: string; fields?: string[] }; at: string }
 /** What only roles that may see personal data receive. */
 export interface Review extends CaseSummary {
   submitted_at: string | null;

@@ -145,6 +145,12 @@ model CallSettings {
   callMinutes           Int      @default(20) @map("call_minutes")
   /// For one call, all its times with a face together.
   videoMinutes          Int      @default(10) @map("video_minutes")
+  /// The officer is given what was read from the document and what the user confirmed, and may say it.
+  officerKnowsDetails   Boolean  @default(true) @map("officer_knows_details")
+  /// Our own engine looks at the live camera picture while the officer has a camera open, and the officer says what to change.
+  cameraGuidance        Boolean  @default(true) @map("camera_guidance")
+  /// The officer may take a later step first, when everything it builds on is done.
+  freeOrder             Boolean  @default(true) @map("free_order")
   tenant                Tenant   @relation(fields: [tenantId], references: [id])
 
   @@map("call_settings")
@@ -705,6 +711,11 @@ model Call {
   /// What the user told the officer about the document. Shown in that interface for the user to confirm.
   panelDocument String?  @map("panel_document")
   panelCountry  String?  @map("panel_country")
+  /// What the officer put into the details form from the conversation. Only filled in; the user confirms it.
+  panelDetailsEnc Bytes? @map("panel_details_enc")
+  /// What our own engine saw in the live camera picture a moment ago. A code, never a picture.
+  sight         String?
+  sightAt       DateTime? @map("sight_at") @db.Timestamptz(3)
   /// Null: the officer that the server is set up with.
   officerId   String?    @map("officer_id") @db.Uuid
   officer     Officer?   @relation(fields: [tenantId, officerId], references: [tenantId, id], onDelete: Restrict)
