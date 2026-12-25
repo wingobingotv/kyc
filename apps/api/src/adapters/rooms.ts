@@ -1,6 +1,6 @@
 import { AccessToken, AgentDispatchClient, EgressClient, EgressStatus, EncodedFileType, RoomServiceClient, StartEgressRequest, TrackSource } from "livekit-server-sdk";
 
-/** Must match agent_name in apps/agent/kyc_officer/__main__.py. */
+/** Must match agent_name in apps/agent/kyc_officer/call.py. */
 const OFFICER = "kyc-officer";
 const JOIN_SECONDS = 600;
 /** Seconds. How long an empty room waits for someone, and for someone who lost the connection. */
