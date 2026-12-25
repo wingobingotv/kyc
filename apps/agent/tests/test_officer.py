@@ -13,6 +13,7 @@ from livekit.plugins import azure, elevenlabs
 
 from kyc_officer import officer as module
 from kyc_officer import transcript as transcript_module
+from kyc_officer import trial
 from kyc_officer.api import Choice, OfficerApi, Persona, Setup
 from kyc_officer.officer import Officer
 from kyc_officer.providers import VOICES, _chosen, ears, mind, settings, voice
@@ -170,6 +171,16 @@ async def test_a_tool_that_fails_does_not_end_the_call() -> None:
         kyc.down = True
         await session.run(user_input="چرا؟")
         assert said(session)[-1] == "الان در دسترس نیست."
+
+
+@pytest.mark.parametrize("language", list(LINES))
+async def test_the_trial_gets_an_answer_to_every_sentence(language: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(trial, "settings", lambda: None)
+    monkeypatch.setattr(trial, "mind", lambda _: Model(("explain", {"topic": "why"})))
+    await trial.main(language)
+    printed = capsys.readouterr().out
+    assert "[explain why]" in printed
+    assert printed.count("  باشه.") == len(trial.SENTENCES[language])
 
 
 # ---- What the model gets to see
