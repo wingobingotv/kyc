@@ -18,6 +18,7 @@ An independent identity check that any platform can use through a signed API. A 
 | `docs/phase-4.md` | The same for Phase 4, the recordings |
 | `docs/phase-5.md` | The same for Phase 5, documents, faces and declarations |
 | `docs/phase-6.md` | The same for Phase 6, rules, reports, services, costs and staff |
+| `docs/phase-8.md` | The same for Phase 8, the first platform and reviewing in its own back office |
 | `docs/phase-0/` | Research, architecture, threat model and roadmap, as approved |
 
 ## Checks

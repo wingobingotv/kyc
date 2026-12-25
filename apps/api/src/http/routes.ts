@@ -157,15 +157,16 @@ export function routes(app: App): RouteSpec[] {
       handler: async ({ caller, params }) => ({ status: 200, body: statusView(await inTenant(caller, (tx) => loadCase(tx, caseId(params)))) }),
     }),
     ...(["approve", "reject"] as const).map((name) => define<Decision>({
-      // A person decides. There is no way to reach this with a platform signature.
-      method: "POST", path: `/verification-cases/{caseId}/${name}`, access: ["admin"], roles: MAY.decide, body: decision,
+      // A person decides. A platform's signature alone never reaches this: it takes a reviewer who is signed in here, or an
+      // administrator of the platform's panel whom the platform names under its signature, and who has an account and a role here.
+      method: "POST", path: `/verification-cases/{caseId}/${name}`, access: ["admin", "panel"], roles: MAY.decide, body: decision,
       handler: async ({ caller, params, body }) => {
         const { tenant, actor } = adminOf(caller);
         return { status: 200, body: caseView(await inTenant(caller, (tx) => decide(app, tx, tenant, caseId(params), name === "approve" ? "APPROVED" : "REJECTED", body, actor))) };
       },
     })),
     define<{ expected_version: number; steps: { type: string; reason_code: string }[] }>({
-      method: "POST", path: "/verification-cases/{caseId}/resubmission", access: ["admin"], roles: MAY.decide,
+      method: "POST", path: "/verification-cases/{caseId}/resubmission", access: ["admin", "panel"], roles: MAY.decide,
       body: Joi.object({ expected_version: version, steps: Joi.array().min(1).max(10).unique("type").items(Joi.object({ type: code.required(), reason_code: code.required() })).required() }),
       handler: async ({ caller, params, body }) => {
         const { tenant, actor } = adminOf(caller);
@@ -478,7 +479,7 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
     define({
-      method: "GET", path: "/admin/me", access: ["admin"],
+      method: "GET", path: "/admin/me", access: ["admin", "panel"],
       handler: async ({ caller }) => {
         const { admin, tenant } = adminOf(caller);
         const may = Object.fromEntries(Object.entries(MAY).map(([name, roles]) => [name, roles.includes(admin.role)]));
@@ -527,14 +528,14 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
     define({
-      method: "GET", path: "/admin/cases/{caseId}", access: ["admin"], roles: MAY.openEvidence,
+      method: "GET", path: "/admin/cases/{caseId}", access: ["admin", "panel"], roles: MAY.openEvidence,
       handler: async ({ caller, params }) => {
         const { tenant, actor } = adminOf(caller);
         return { status: 200, body: await inTenant(caller, (tx) => reviewView(app, tx, tenant, caseId(params), actor)) };
       },
     }),
     define<{ text: string }>({
-      method: "POST", path: "/admin/cases/{caseId}/notes", access: ["admin"], roles: MAY.openEvidence, body: Joi.object({ text: text(4000).required() }),
+      method: "POST", path: "/admin/cases/{caseId}/notes", access: ["admin", "panel"], roles: MAY.openEvidence, body: Joi.object({ text: text(4000).required() }),
       handler: async ({ caller, params, body }) => {
         const { tenant, admin } = adminOf(caller);
         await inTenant(caller, (tx) => addNote(app, tx, tenant, caseId(params), admin.id, body.text));
@@ -546,14 +547,14 @@ export function routes(app: App): RouteSpec[] {
       handler: async ({ caller, params }) => ({ status: 200, body: (await inTenant(caller, async (tx) => tx.evidence.findMany({ where: { caseId: (await loadCase(tx, caseId(params))).id }, orderBy: { createdAt: "asc" } }))).map(evidenceView) }),
     }),
     define<{ reason: string }>({
-      method: "POST", path: "/evidence/{evidenceId}/access-token", access: ["admin"], roles: MAY.openEvidence, body: Joi.object({ reason: text(200).min(5).required() }),
+      method: "POST", path: "/evidence/{evidenceId}/access-token", access: ["admin", "panel"], roles: MAY.openEvidence, body: Joi.object({ reason: text(200).min(5).required() }),
       handler: async ({ caller, params, body }) => {
         const { tenant, actor } = adminOf(caller);
         return { status: 201, body: await inTenant(caller, (tx) => grantAccess(app, tx, tenant, readId("evd", params.evidenceId!), body.reason, actor)) };
       },
     }),
     define({
-      method: "GET", path: "/evidence-content/{token}", access: ["admin"], roles: MAY.openEvidence,
+      method: "GET", path: "/evidence-content/{token}", access: ["admin", "panel"], roles: MAY.openEvidence,
       handler: async ({ caller, params }) => {
         const { tenant, admin } = adminOf(caller);
         const evidence = await inTenant(caller, (tx) => useAccess(app, tx, params.token!, admin.id));
@@ -564,14 +565,14 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
     define<unknown, { version?: number }>({
-      method: "GET", path: "/verification-cases/{caseId}/report", access: ["admin"], roles: MAY.openEvidence, query: Joi.object({ version: Joi.number().integer().min(1) }),
+      method: "GET", path: "/verification-cases/{caseId}/report", access: ["admin", "panel"], roles: MAY.openEvidence, query: Joi.object({ version: Joi.number().integer().min(1) }),
       handler: async ({ caller, params, query }) => {
         const { tenant, actor } = adminOf(caller);
         return { status: 200, body: await inTenant(caller, (tx) => reportOf(app, tx, tenant, caseId(params), query.version, actor)) };
       },
     }),
     define({
-      method: "POST", path: "/verification-cases/{caseId}/report", access: ["admin"], roles: MAY.openEvidence,
+      method: "POST", path: "/verification-cases/{caseId}/report", access: ["admin", "panel"], roles: MAY.openEvidence,
       handler: async ({ caller, params }) => {
         const { tenant, actor } = adminOf(caller);
         await inTenant(caller, (tx) => askForReport(app, tx, tenant, caseId(params), actor));
@@ -579,25 +580,25 @@ export function routes(app: App): RouteSpec[] {
       },
     }),
     define({
-      method: "GET", path: "/verification-cases/{caseId}/recordings", access: ["admin"], roles: MAY.openEvidence,
+      method: "GET", path: "/verification-cases/{caseId}/recordings", access: ["admin", "panel"], roles: MAY.openEvidence,
       handler: async ({ caller, params }) => ({ status: 200, body: await inTenant(caller, (tx) => recordings.recordingsOf(tx, caseId(params))) }),
     }),
     define<{ reason: string }>({
-      method: "POST", path: "/recordings/{recordingId}/access", access: ["admin"], roles: MAY.openEvidence, body: Joi.object({ reason: text(200).min(5).required() }),
+      method: "POST", path: "/recordings/{recordingId}/access", access: ["admin", "panel"], roles: MAY.openEvidence, body: Joi.object({ reason: text(200).min(5).required() }),
       handler: async ({ caller, params, body }) => {
         const { tenant, actor } = adminOf(caller);
         return { status: 201, body: await inTenant(caller, (tx) => recordings.openRecording(app, tx, tenant, readId("rec", params.recordingId!), body.reason, actor)) };
       },
     }),
     define({
-      method: "GET", path: "/recordings/{recordingId}/transcript", access: ["admin"], roles: MAY.openEvidence,
+      method: "GET", path: "/recordings/{recordingId}/transcript", access: ["admin", "panel"], roles: MAY.openEvidence,
       handler: async ({ caller, params }) => {
         const { tenant, admin } = adminOf(caller);
         return { status: 200, body: await inTenant(caller, (tx) => recordings.transcriptOf(app, tx, tenant, readId("rec", params.recordingId!), admin.id)) };
       },
     }),
     define({
-      method: "GET", path: "/recordings/{recordingId}/parts/{partId}", access: ["admin"], roles: MAY.openEvidence,
+      method: "GET", path: "/recordings/{recordingId}/parts/{partId}", access: ["admin", "panel"], roles: MAY.openEvidence,
       handler: async ({ caller, params, request }) => {
         const { tenant, admin } = adminOf(caller);
         return { status: 200, media: await recordings.playPart(app, tenant, readId("rec", params.recordingId!), readId("part", params.partId!), admin.id, request.headers.range as string | undefined) };

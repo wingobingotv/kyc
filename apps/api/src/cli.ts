@@ -15,14 +15,16 @@ const USAGE = `
                  [--officer-details yes|no] [--camera-guidance yes|no] [--free-order yes|no]  (shows the settings)
   tenant:recording --slug s [--mode off|audio|video] [--required yes|no] [--transcript yes|no]
                  [--quality standard|low] [--retention-days n]                         (shows the settings)
-  key:add        --slug s --key-id id            (public key PEM on standard input)
+  key:add        --slug s --key-id id [--review yes|no]   (public key PEM on standard input)
+                 --review yes: the key may also speak for administrators of the platform's own panel,
+                 who then review cases there. Give it only to the platform's back office, never to a key that opens sessions.
   key:revoke     --key-id id
   webhook:add    --slug s --url https://...
   admin:create   --slug s --email e --name n --role REVIEWER|SENIOR_REVIEWER|COMPLIANCE|TENANT_ADMIN
 `;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "url", "email", "role", "modes", "hybrid-starts", "fallback", "weak-network-seconds", "call-minutes", "video-minutes", "officer-details", "camera-guidance", "free-order", "mode", "required", "transcript", "quality", "retention-days"].map((n) => [n, { type: "string" as const }])),
+  options: Object.fromEntries(["slug", "name", "login-url", "support-url", "return-origin", "key-id", "review", "url", "email", "role", "modes", "hybrid-starts", "fallback", "weak-network-seconds", "call-minutes", "video-minutes", "officer-details", "camera-guidance", "free-order", "mode", "required", "transcript", "quality", "retention-days"].map((n) => [n, { type: "string" as const }])),
 });
 const need = (name: string): string => {
   const value = values[name];
@@ -75,8 +77,8 @@ try {
       }
       break;
     case "key:add":
-      await addTenantKey(app, need("slug"), need("key-id"), readFileSync(0, "utf8"));
-      say("Key added.");
+      await addTenantKey(app, need("slug"), need("key-id"), readFileSync(0, "utf8"), values.review === undefined ? false : oneOf("review", "yes", "no"));
+      say(values.review === "yes" ? "Key added. It may speak for administrators of the platform's panel." : "Key added.");
       break;
     case "key:revoke":
       await revokeTenantKey(app, need("key-id"));

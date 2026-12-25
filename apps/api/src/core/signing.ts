@@ -7,6 +7,8 @@ import { createHash, createPublicKey, randomBytes, sign, verify, type KeyObject 
  */
 export const INBOUND = "WB-KYC-V1 platform->kyc";
 export const OUTBOUND = "WB-KYC-V1 kyc->platform";
+/** A platform's request for one administrator of its own panel. Who that is, is signed with it. */
+export const DELEGATED = "WB-KYC-V1 platform-admin->kyc";
 export const MAX_SKEW_SECONDS = 300;
 
 export interface Signable {
@@ -14,12 +16,15 @@ export interface Signable {
   method: string;
   path: string;
   body: Buffer;
+  /** Only with `DELEGATED`: the `x-wb-admin` header, exactly as sent. */
+  admin?: string;
 }
 
 export function canonicalString(input: Signable & { timestamp: string; nonce: string }): string {
   return [
     input.context, input.method.toUpperCase(), input.path, input.timestamp, input.nonce,
     createHash("sha256").update(input.body).digest("hex"),
+    ...(input.admin === undefined ? [] : [createHash("sha256").update(input.admin).digest("hex")]),
   ].join("\n");
 }
 

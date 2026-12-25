@@ -169,8 +169,8 @@ it("shows a missing price as missing, never as free, and warns without stopping 
 });
 
 it("shows new access details once, and offers nothing for one's own account", async () => {
-  const person: StaffMember = { id: "adm_1", name: "Ada", email: "ada@example.com", role: "REVIEWER", active: true, locked: false, me: false, last_sign_in: null, open_cases: 2, created_at: "2026-12-01T10:00:00Z" };
-  answers["GET /admin/staff"] = () => Response.json([person, { ...person, id: "adm_2", name: "Bo", me: true }]);
+  const person: StaffMember = { id: "adm_1", name: "Ada", email: "ada@example.com", panel: false, role: "REVIEWER", active: true, locked: false, me: false, last_sign_in: null, open_cases: 2, created_at: "2026-12-01T10:00:00Z" };
+  answers["GET /admin/staff"] = () => Response.json([person, { ...person, id: "adm_2", name: "Bo", me: true }, { ...person, id: "adm_3", name: "Cy", email: null, panel: true }]);
   answers["POST /admin/staff/adm_1/access"] = () => Response.json({ password: "one-two-three", authenticator: "otpauth://totp/KYC:ada?secret=ABCDEFGH&issuer=KYC" });
   await draw(<Staff />);
   expect(page.querySelector("[aria-label='Change: Bo']")).toBeNull();
@@ -184,6 +184,11 @@ it("shows new access details once, and offers nothing for one's own account", as
   await pick("Senior reviewer");
   await press("Save");
   expect(sent("POST /admin/staff/adm_1")).toEqual({ role: "SENIOR_REVIEWER", active: true });
+  // Someone who works in the platform's own panel has nothing to sign in with here, and can only review.
+  expect(text()).toContain("Works in the platform's own panel");
+  expect(page.querySelector("[aria-label='New access details: Cy']")).toBeNull();
+  await press("Change: Cy");
+  expect([...page.querySelectorAll("input[name='role']")].length).toBe(2);
 });
 
 it("pages through the audit log, and says where it was changed", async () => {

@@ -338,6 +338,8 @@ model TenantKey {
   keyId     String    @id @map("key_id")
   tenantId  String    @map("tenant_id") @db.Uuid
   publicKey String    @map("public_key")
+  /// May speak for an administrator of the platform's own panel. A key for opening sessions may not.
+  reviewAccess Boolean @default(false) @map("review_access")
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
   tenant    Tenant    @relation(fields: [tenantId], references: [id])
@@ -1000,11 +1002,15 @@ model Job {
 model Admin {
   id           String            @id @db.Uuid
   tenantId     String            @map("tenant_id") @db.Uuid
-  email        String            @unique
+  /// Null for an administrator of the platform's own panel, and so are the password and the authenticator:
+  /// nobody can sign in with such an account here. It acts only through the platform's signed requests.
+  email        String?           @unique
+  /// The administrator's id at the platform.
+  externalId   String?           @map("external_id")
   name         String
   role         AdminRole
-  passwordHash String            @map("password_hash")
-  totpEnc      Bytes             @map("totp_enc")
+  passwordHash String?           @map("password_hash")
+  totpEnc      Bytes?            @map("totp_enc")
   /// Last accepted time step, so a code cannot be used twice.
   totpStep     Int               @default(0) @map("totp_step")
   failures     Int               @default(0)
@@ -1022,6 +1028,7 @@ model Admin {
   escalated    Case[]            @relation("escalated")
 
   @@unique([tenantId, id])
+  @@unique([tenantId, externalId])
   @@map("admins")
 }
 

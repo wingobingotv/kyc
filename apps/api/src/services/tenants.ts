@@ -51,14 +51,15 @@ export const setRecordingSettings = async (app: App, slug: string, input: Record
   return forTenant(app, tenant.id, (tx) => saveRecordingSettings(app, tx, tenant, input, OPERATOR));
 };
 
-export async function addTenantKey(app: App, slug: string, keyId: string, publicKeyPem: string): Promise<void> {
+/** `review`: the key may also speak for administrators of the platform's own panel, who then review cases there. */
+export async function addTenantKey(app: App, slug: string, keyId: string, publicKeyPem: string, review = false): Promise<void> {
   if (!/^[\w-]{1,64}$/.test(keyId)) throw new Error("key id: letters, digits, _ and -");
   const key = createPublicKey(publicKeyPem);
   if (key.asymmetricKeyType !== "ed25519") throw new Error("The key must be Ed25519");
   await asPlatform(app, async (tx) => {
     const tenant = await tx.tenant.findUniqueOrThrow({ where: { slug } });
     if ((await tx.tenantKey.count({ where: { tenantId: tenant.id, revokedAt: null } })) >= 3) throw new Error("Three keys are active already. Revoke one first.");
-    await tx.tenantKey.create({ data: { keyId, tenantId: tenant.id, publicKey: key.export({ type: "spki", format: "pem" }) as string } });
+    await tx.tenantKey.create({ data: { keyId, tenantId: tenant.id, publicKey: key.export({ type: "spki", format: "pem" }) as string, reviewAccess: review } });
   });
 }
 

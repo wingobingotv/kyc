@@ -8,7 +8,7 @@ import { World } from "./harness.js";
 interface Schema { $ref?: string; type?: string; required?: string[]; properties?: Record<string, Schema>; items?: Schema; enum?: string[] }
 interface Operation { security: Record<string, never[]>[]; parameters?: { name: string; required?: boolean }[]; requestBody?: { $ref?: string; content?: Record<string, { schema: Schema }> }; responses: Record<string, { $ref?: string; content?: Record<string, { schema: Schema }> }> }
 const doc = parse(readFileSync(new URL("../../../docs/openapi.yaml", import.meta.url), "utf8")) as { paths: Record<string, Record<string, Operation>>; components: unknown };
-const SCHEME: Record<string, string> = { platform: "signedRequest", admin: "adminSession", user: "userSession", officer: "officerCall" };
+const SCHEME: Record<string, string> = { platform: "signedRequest", admin: "adminSession", panel: "panelAdministrator", user: "userSession", officer: "officerCall" };
 
 /** Follows a reference inside the document. A broken one throws. */
 function resolve<T extends { $ref?: string }>(node: T): T {

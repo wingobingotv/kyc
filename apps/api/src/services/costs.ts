@@ -113,7 +113,7 @@ export async function watchBudgets(app: App): Promise<void> {
       await tx.costSettings.update({ where: { tenantId: tenant.id }, data: { warnedMonth: name, warnedPercent: percent } });
       await audit(app, tx, { tenantId: tenant.id, actor: ENGINE, action: "budget.reached", targetType: "tenant", targetId: tenant.slug, data: { month: name, percent, cost, budget: s.monthlyBudget, currency: s.currency, missing } });
       const to = await tx.admin.findMany({ where: { role: "TENANT_ADMIN", disabledAt: null }, select: { email: true } });
-      return { to: to.map((a) => a.email), values: { platform: tenant.name, percent, cost, budget: s.monthlyBudget!, currency: s.currency, link: `${app.config.adminOrigin}/costs` } };
+      return { to: to.flatMap((a) => (a.email ? [a.email] : [])), values: { platform: tenant.name, percent, cost, budget: s.monthlyBudget!, currency: s.currency, link: `${app.config.adminOrigin}/costs` } };
     });
     // After the transaction, and only once: the page keeps showing it, so a lost message is no loss.
     if (warn && app.mailer.configured) {

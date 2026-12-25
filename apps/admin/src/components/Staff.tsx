@@ -6,9 +6,12 @@ import { useI18n } from "@/i18n";
 import { Code, Failure, Status, useLoad } from "./load";
 import { useMe, usePageTitle } from "./Shell";
 
-export interface StaffMember { id: string; name: string; email: string; role: string; active: boolean; locked: boolean; me: boolean; last_sign_in: string | null; open_cases: number; created_at: string }
+/** `panel`: an administrator of the platform's own panel. Such a person acts through the platform and has no address, password or authenticator here. */
+export interface StaffMember { id: string; name: string; email: string | null; panel: boolean; role: string; active: boolean; locked: boolean; me: boolean; last_sign_in: string | null; open_cases: number; created_at: string }
 interface Access { password: string; authenticator: string }
 const ROLES = ["REVIEWER", "SENIOR_REVIEWER", "COMPLIANCE", "TENANT_ADMIN"] as const;
+/** Someone who works in the platform's panel reviews there, and nothing else. */
+const PANEL_ROLES: readonly string[] = ["REVIEWER", "SENIOR_REVIEWER"];
 
 export function Staff(): ReactNode {
   const { t } = useI18n();
@@ -17,7 +20,8 @@ export function Staff(): ReactNode {
   return may.settings ? <List /> : <Notice tone="warn">{t("error.FORBIDDEN")}</Notice>;
 }
 
-type Open = { what: "add" } | { what: "change"; person: StaffMember } | { what: "renew"; person: StaffMember } | { what: "access"; name: string; email: string; access: Access };
+type Signs = StaffMember & { email: string };
+type Open = { what: "add" } | { what: "change"; person: StaffMember } | { what: "renew"; person: Signs } | { what: "access"; name: string; email: string; access: Access };
 function List(): ReactNode {
   const { t, code, date, number } = useI18n();
   const { data, failure, reload } = useLoad<StaffMember[]>("/admin/staff");
@@ -35,15 +39,15 @@ function List(): ReactNode {
         <DataTable
           caption={t("staff.title")} rows={data} rowKey={(a) => a.id} empty="–"
           columns={[
-            { key: "name", header: t("staff.name"), cell: (a) => <><bdi className="font-semibold">{a.name}</bdi>{a.me ? <span className="text-soft"> ({t("staff.me")})</span> : null}<br /><Code>{a.email}</Code></> },
+            { key: "name", header: t("staff.name"), cell: (a) => <><bdi className="font-semibold">{a.name}</bdi>{a.me ? <span className="text-soft"> ({t("staff.me")})</span> : null}<br />{a.email === null ? <span className="text-sm text-soft">{t("staff.panel")}</span> : <Code>{a.email}</Code>}</> },
             { key: "role", header: t("staff.role"), nowrap: true, cell: (a) => code("role", a.role) },
             { key: "state", header: t("status"), nowrap: true, cell: (a) => (a.active ? a.locked ? <Status value="RETRY">{t("staff.locked")}</Status> : <Status value="PASSED">{t("staff.active")}</Status> : <Status value="OFF">{t("staff.closed")}</Status>) },
-            { key: "last", header: t("staff.last"), nowrap: true, cell: (a) => (a.last_sign_in ? date(a.last_sign_in, true) : t("staff.never")) },
+            { key: "last", header: t("staff.last"), nowrap: true, cell: (a) => (a.last_sign_in ? date(a.last_sign_in, true) : a.panel ? "–" : t("staff.never")) },
             { key: "cases", header: t("staff.cases"), align: "end", cell: (a) => number(a.open_cases) },
             { key: "do", header: t("actions"), headerHidden: true, align: "end", nowrap: true, cell: (a) => (a.me ? null : (
               <span className="inline-flex gap-2">
                 <Button kind="plain" small aria-label={`${t("change")}: ${a.name}`} onClick={() => setOpen({ what: "change", person: a })}>{t("change")}</Button>
-                <Button kind="plain" small aria-label={`${t("staff.renew")}: ${a.name}`} onClick={() => setOpen({ what: "renew", person: a })}>{t("staff.renew")}</Button>
+                {a.email === null ? null : <Button kind="plain" small aria-label={`${t("staff.renew")}: ${a.name}`} onClick={() => setOpen({ what: "renew", person: { ...a, email: a.email! } })}>{t("staff.renew")}</Button>}
               </span>
             )) },
           ]}
@@ -61,12 +65,12 @@ function List(): ReactNode {
   );
 }
 
-function Roles({ value, onChange }: { value: string; onChange: (role: string) => void }): ReactNode {
+function Roles({ value, onChange, panel = false }: { value: string; onChange: (role: string) => void; panel?: boolean }): ReactNode {
   const { t, code } = useI18n();
   return (
     <fieldset className="grid gap-2">
       <legend className="mb-1.5 font-semibold">{t("staff.role")}</legend>
-      {ROLES.map((r) => <Choice key={r} type="radio" name="role" checked={value === r} onChange={() => onChange(r)} title={code("role", r)} detail={t(`staff.role.${r}`)} />)}
+      {ROLES.filter((r) => !panel || PANEL_ROLES.includes(r)).map((r) => <Choice key={r} type="radio" name="role" checked={value === r} onChange={() => onChange(r)} title={code("role", r)} detail={t(`staff.role.${r}`)} />)}
     </fieldset>
   );
 }
@@ -101,7 +105,8 @@ function Change({ person, onDone }: { person: StaffMember; onDone: () => void })
   const [form, setForm] = useState({ role: person.role, active: person.active });
   return (
     <form onSubmit={(e) => { e.preventDefault(); run(async () => { await api.post(`/admin/staff/${person.id}`, form); onDone(); }); }} className="grid gap-4">
-      <Roles value={form.role} onChange={(role) => setForm({ ...form, role })} />
+      {person.panel ? <Notice>{t("staff.panel.text")}</Notice> : null}
+      <Roles value={form.role} onChange={(role) => setForm({ ...form, role })} panel={person.panel} />
       <Choice type="checkbox" name="active" checked={form.active} onChange={(active) => setForm({ ...form, active })} title={t("staff.active")} detail={t("staff.active.detail")} />
       <Failure failure={failure} />
       <Button type="submit" busy={busy} className="justify-self-start">{t("settings.save")}</Button>
@@ -109,7 +114,7 @@ function Change({ person, onDone }: { person: StaffMember; onDone: () => void })
   );
 }
 
-function Renew({ person, onDone }: { person: StaffMember; onDone: (access: Access) => void }): ReactNode {
+function Renew({ person, onDone }: { person: Signs; onDone: (access: Access) => void }): ReactNode {
   const { t } = useI18n();
   const api = useApi();
   const { busy, failure, run } = useAction();

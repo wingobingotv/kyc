@@ -2,9 +2,9 @@ import type { Request, ResponseToolkit, ResponseObject, Server } from "@hapi/hap
 import Joi from "joi";
 import { ApiError, asPlatform, forTenant, notFound, type App, type Prisma } from "../core/app.js";
 import { sha256Hex } from "../core/crypto.js";
-import { INBOUND, MAX_SKEW_SECONDS, readSignatureHeaders, verifySignature } from "../core/signing.js";
+import { DELEGATED, INBOUND, MAX_SKEW_SECONDS, readSignatureHeaders, verifySignature } from "../core/signing.js";
 import type { Admin, AdminRole, Call, Session, Tenant } from "../gen/client.js";
-import { findAdmin } from "../services/admins.js";
+import { findAdmin, panelAdmin } from "../services/admins.js";
 import { findOfficer } from "../services/calls.js";
 import type { MediaReply } from "../services/recordings.js";
 import type { Actor } from "../services/records.js";
@@ -14,7 +14,12 @@ import { limiter } from "./rateLimit.js";
 export const USER_COOKIE = "__Host-kyc_session";
 export const ADMIN_COOKIE = "__Host-kyc_admin";
 
-export type Access = "platform" | "user" | "admin" | "officer" | "public";
+/**
+ * `panel`: an administrator of the platform's own panel, named in a request that the platform signed with a key
+ * registered for it. Inside a route this is an administrator like one who signed in here, with an account, a role and
+ * a name in the audit log. A route takes it only where it is listed, and that is where a case is reviewed.
+ */
+export type Access = "platform" | "user" | "admin" | "panel" | "officer" | "public";
 /** Who is calling. The tenant always comes from the credential, never from the request. */
 export type Caller =
   | { kind: "platform"; tenant: Tenant; actor: Actor }
@@ -74,6 +79,7 @@ function checkOrigin(request: Request, origin: string): void {
 
 async function identify(app: App, request: Request, access: Access[], raw: Buffer, late: boolean): Promise<Caller> {
   const jar = cookies(request);
+  if (access.includes("panel") && request.headers["x-wb-signature"] && request.headers["x-wb-admin"]) return panelCaller(app, request, raw);
   if (access.includes("platform") && request.headers["x-wb-signature"]) return platformCaller(app, request, raw);
   if (access.includes("admin")) {
     const token = jar.get(ADMIN_COOKIE);
@@ -102,7 +108,8 @@ async function identify(app: App, request: Request, access: Access[], raw: Buffe
     : new ApiError(401, "SESSION_EXPIRED", "Sign in again.");
 }
 
-async function platformCaller(app: App, request: Request, raw: Buffer): Promise<Caller> {
+/** The platform that signed the request. `admin`: the `x-wb-admin` header, when the request is made for a panel administrator. */
+async function signer(app: App, request: Request, raw: Buffer, admin?: string): Promise<{ tenant: Tenant; keyId: string }> {
   // One answer for every reason. The log has the detail.
   const refuse = (why: string): ApiError => {
     app.log.warn({ why, request_id: request.info.id }, "signature refused");
@@ -112,14 +119,43 @@ async function platformCaller(app: App, request: Request, raw: Buffer): Promise<
   if (!headers) throw refuse("headers");
   const key = await asPlatform(app, (tx) => tx.tenantKey.findUnique({ where: { keyId: headers.keyId }, include: { tenant: true } }));
   if (!key || key.revokedAt) throw refuse("key");
+  // A key that only opens sessions cannot speak for a person.
+  if (admin !== undefined && !key.reviewAccess) throw refuse("key without review access");
   const path = request.url.pathname + request.url.search;
-  if (!verifySignature(key.publicKey, headers, { context: INBOUND, method: request.method, path, body: raw })) throw refuse("signature");
+  if (!verifySignature(key.publicKey, headers, { context: admin === undefined ? INBOUND : DELEGATED, method: request.method, path, body: raw, ...(admin === undefined ? {} : { admin }) })) throw refuse("signature");
   // Checked after the signature, so that nobody else can use up a nonce.
   const fresh = await asPlatform(app, (tx) => tx.nonce.createMany({
     data: [{ keyId: headers.keyId, nonce: headers.nonce, expiresAt: new Date(app.now().getTime() + 2 * MAX_SKEW_SECONDS * 1000) }], skipDuplicates: true,
   }));
   if (fresh.count !== 1) throw refuse("replay");
-  return { kind: "platform", tenant: key.tenant, actor: { type: "platform", id: headers.keyId } };
+  return { tenant: key.tenant, keyId: headers.keyId };
+}
+
+async function platformCaller(app: App, request: Request, raw: Buffer): Promise<Caller> {
+  const { tenant, keyId } = await signer(app, request, raw);
+  return { kind: "platform", tenant, actor: { type: "platform", id: keyId } };
+}
+
+const claim = Joi.object({ id: Joi.string().pattern(/^[\w-]{1,64}$/).required(), name: Joi.string().trim().min(1).max(120).required() });
+
+/**
+ * An administrator of the platform's own panel. The platform has checked who it is (its own sign-in, with its own
+ * second factor) and says so under its signature; what the person may do here is decided here, by the role of the
+ * account this service keeps for them.
+ */
+async function panelCaller(app: App, request: Request, raw: Buffer): Promise<Caller> {
+  const header = request.headers["x-wb-admin"];
+  if (typeof header !== "string" || !/^[\w-]{1,1024}$/.test(header)) throw new ApiError(401, "SIGNATURE_INVALID", "The signature is not valid.");
+  const { tenant, keyId } = await signer(app, request, raw, header);
+  let named: { id: string; name: string };
+  try {
+    named = Joi.attempt(JSON.parse(Buffer.from(header, "base64url").toString("utf8")), claim) as { id: string; name: string };
+  } catch {
+    throw new ApiError(400, "VALIDATION_FAILED", "The administrator is not named correctly.", [{ field: "x-wb-admin", rule: "any.invalid" }]);
+  }
+  const admin = await panelAdmin(app, tenant, named, keyId);
+  if (admin.disabledAt) throw new ApiError(403, "FORBIDDEN", "This administrator's access to the KYC service is switched off.");
+  return { kind: "admin", tenant, admin, actor: { type: "admin", id: admin.id } };
 }
 
 function parse(schema: Joi.ObjectSchema | undefined, value: unknown): unknown {

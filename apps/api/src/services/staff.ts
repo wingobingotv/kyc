@@ -15,7 +15,7 @@ export function newAccess(email: string): { access: NewAccess; secret: Buffer } 
 export async function listStaff(app: App, tx: Tx, me: Admin): Promise<object[]> {
   const rows = await tx.admin.findMany({ orderBy: { name: "asc" }, include: { sessions: { orderBy: { createdAt: "desc" }, take: 1, select: { createdAt: true } }, _count: { select: { assigned: { where: { decidedAt: null } } } } } });
   return rows.map((a) => ({
-    id: publicId("adm", a.id), name: a.name, email: a.email, role: a.role, active: a.disabledAt === null, locked: a.lockedUntil !== null && a.lockedUntil > app.now(), me: a.id === me.id,
+    id: publicId("adm", a.id), name: a.name, email: a.email, panel: a.externalId !== null, role: a.role, active: a.disabledAt === null, locked: a.lockedUntil !== null && a.lockedUntil > app.now(), me: a.id === me.id,
     last_sign_in: a.sessions[0]?.createdAt.toISOString() ?? null, open_cases: a._count.assigned, created_at: a.createdAt.toISOString(),
   }));
 }
@@ -40,6 +40,8 @@ const signOutEverywhere = (app: App, tx: Tx, adminId: string): Promise<unknown> 
 
 export async function changeStaff(app: App, tx: Tx, tenant: Tenant, me: Admin, id: string, input: { role: AdminRole; active: boolean }, actor: Actor): Promise<void> {
   const before = await other(tx, me, id);
+  // Someone who works in the platform's panel reviews there, and nothing else: the settings and the staff are managed here, by people who sign in here.
+  if (before.externalId !== null && !MAY.decide.includes(input.role)) throw new ApiError(409, "PANEL_ACCOUNT", "An administrator of the platform's panel can only be a reviewer or a senior reviewer.");
   await tx.admin.update({ where: { id }, data: { role: input.role, disabledAt: input.active ? null : before.disabledAt ?? app.now() } });
   if (!input.active || input.role !== before.role) await signOutEverywhere(app, tx, id);
   // Cases must not wait for someone who can no longer decide about them.
@@ -51,6 +53,7 @@ export async function changeStaff(app: App, tx: Tx, tenant: Tenant, me: Admin, i
 /** For someone who has lost the password or the telephone. */
 export async function renewAccess(app: App, tx: Tx, tenant: Tenant, me: Admin, id: string, actor: Actor): Promise<NewAccess> {
   const admin = await other(tx, me, id);
+  if (admin.email === null) throw new ApiError(409, "PANEL_ACCOUNT", "An administrator of the platform's panel does not sign in here.");
   const { access, secret } = newAccess(admin.email);
   await tx.admin.update({ where: { id }, data: { passwordHash: await hashPassword(access.password), totpEnc: new Uint8Array(seal(app.config.masterKey, secret, `admin:${id}:totp`)), totpStep: 0, failures: 0, lockedUntil: null } });
   await signOutEverywhere(app, tx, id);

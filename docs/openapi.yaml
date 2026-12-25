@@ -41,19 +41,19 @@ paths:
   /verification-cases/{caseId}/approve:
     post:
       summary: Approve. Only a signed-in reviewer; no platform credential is accepted
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       requestBody: { $ref: "#/components/requestBodies/Decision" }
       responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
   /verification-cases/{caseId}/reject:
     post:
       summary: Reject. Only a signed-in reviewer
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       requestBody: { $ref: "#/components/requestBodies/Decision" }
       responses: { "200": { $ref: "#/components/responses/Case" }, default: { $ref: "#/components/responses/Error" } }
   /verification-cases/{caseId}/resubmission:
     post:
       summary: Ask the user to repeat steps. Steps that depend on them are opened again too
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       requestBody:
         required: true
         content:
@@ -321,7 +321,7 @@ paths:
   /admin/sign-out:
     post: { summary: End the session, security: [{ adminSession: [] }], responses: { "204": { description: Cookie removed }, default: { $ref: "#/components/responses/Error" } } }
   /admin/me:
-    get: { summary: "Name, role and what the role may do", security: [{ adminSession: [] }], responses: { "200": { description: Administrator }, default: { $ref: "#/components/responses/Error" } } }
+    get: { summary: "Name, role and what the role may do", security: [{ adminSession: [] }, { panelAdministrator: [] }], responses: { "200": { description: Administrator }, default: { $ref: "#/components/responses/Error" } } }
   /admin/cases:
     get:
       summary: The review list. The most urgent first, and among those the one that has waited longest
@@ -342,7 +342,7 @@ paths:
         - { name: cursor, in: query, schema: { type: string } }
       responses: { "200": { description: Page of cases }, default: { $ref: "#/components/responses/Error" } }
   /admin/cases/{caseId}:
-    get: { summary: Everything for the decision except the pictures. Every view is audited, security: [{ adminSession: [] }], responses: { "200": { description: Case for review }, default: { $ref: "#/components/responses/Error" } } }
+    get: { summary: Everything for the decision except the pictures. Every view is audited, security: [{ adminSession: [] }, { panelAdministrator: [] }], responses: { "200": { description: Case for review }, default: { $ref: "#/components/responses/Error" } } }
   /admin/overview:
     get:
       summary: Numbers about the cases that were created in a time, whatever happened to them later
@@ -379,7 +379,7 @@ paths:
   /admin/cases/{caseId}/notes:
     post:
       summary: Add an internal note
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string, maxLength: 4000 } } } } } }
       responses: { "201": { description: Saved }, default: { $ref: "#/components/responses/Error" } }
   /admin/support-requests/{supportRequestId}/handled:
@@ -387,18 +387,18 @@ paths:
   /evidence/{evidenceId}/access-token:
     post:
       summary: A link for one view within 60 seconds, by this administrator only. The reason is recorded
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 5, maxLength: 200 } } } } } }
       responses: { "201": { description: Link, content: { application/json: { schema: { type: object, required: [url, expires_at], properties: { url: { type: string, format: uri }, expires_at: { type: string, format: date-time } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /evidence-content/{token}:
-    get: { summary: The picture, drawn again from its pixels, security: [{ adminSession: [] }], responses: { "200": { description: Picture, content: { image/jpeg: { schema: { type: string, format: binary } } } }, default: { $ref: "#/components/responses/Error" } } }
+    get: { summary: The picture, drawn again from its pixels, security: [{ adminSession: [] }, { panelAdministrator: [] }], responses: { "200": { description: Picture, content: { image/jpeg: { schema: { type: string, format: binary } } } }, default: { $ref: "#/components/responses/Error" } } }
   /verification-cases/{caseId}/report:
-    get: { summary: "The newest report or one version: a recommendation, coded findings and the sentences of a language model, each with the evidence it rests on. Never a decision", security: [{ adminSession: [] }], parameters: [{ name: version, in: query, schema: { type: integer, minimum: 1 } }], responses: { "200": { description: Report }, default: { $ref: "#/components/responses/Error" } } }
-    post: { summary: Make a new version from what is known now, security: [{ adminSession: [] }], responses: { "202": { description: Asked }, default: { $ref: "#/components/responses/Error" } } }
+    get: { summary: "The newest report or one version: a recommendation, coded findings and the sentences of a language model, each with the evidence it rests on. Never a decision", security: [{ adminSession: [] }, { panelAdministrator: [] }], parameters: [{ name: version, in: query, schema: { type: integer, minimum: 1 } }], responses: { "200": { description: Report }, default: { $ref: "#/components/responses/Error" } } }
+    post: { summary: Make a new version from what is known now, security: [{ adminSession: [] }, { panelAdministrator: [] }], responses: { "202": { description: Asked }, default: { $ref: "#/components/responses/Error" } } }
   /verification-cases/{caseId}/recordings:
     get:
       summary: The recorded calls of a case, with the state and hash of each file. Not what is in them
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       responses:
         "200":
           description: Recordings, oldest first
@@ -438,19 +438,19 @@ paths:
   /recordings/{recordingId}/access:
     post:
       summary: Open a recording and its transcript for 30 minutes, for this administrator only. The reason is recorded
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 5, maxLength: 200 } } } } } }
       responses: { "201": { description: Open, content: { application/json: { schema: { type: object, required: [expires_at], properties: { expires_at: { type: string, format: date-time } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /recordings/{recordingId}/transcript:
     get:
       summary: What was said, in order. The recording has to be open
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       responses: { "200": { description: Transcript, content: { application/json: { schema: { type: object, required: [lines], properties: { lines: { type: array, items: { type: object, required: [id, speaker, started_at, ended_at, text, confidence, step], properties: { id: { type: string }, speaker: { type: string, enum: [user, officer] }, started_at: { type: string, format: date-time }, ended_at: { type: string, format: date-time }, text: { type: string }, confidence: { type: [number, "null"] }, step: { type: [string, "null"] } } } } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /recordings/{recordingId}/parts/{partId}:
     get:
       summary: One file, for a player. The recording has to be open
       description: One `Range` is understood. Every piece is decrypted and checked on its way out; a changed one breaks the answer off.
-      security: [{ adminSession: [] }]
+      security: [{ adminSession: [] }, { panelAdministrator: [] }]
       responses: { "200": { description: The whole file, content: { video/mp4: { schema: { type: string, format: binary } }, audio/mp4: { schema: { type: string, format: binary } } } }, "206": { description: The part that was asked for }, default: { $ref: "#/components/responses/Error" } }
   # ---- Signals and rules
   /risk-events:
@@ -653,6 +653,7 @@ components:
     signedRequest: { type: apiKey, in: header, name: X-WB-Signature, description: "Ed25519, together with X-WB-Key-Id, X-WB-Timestamp and X-WB-Nonce" }
     userSession: { type: apiKey, in: cookie, name: __Host-kyc_session, description: "POST also needs the site's exact Origin and `X-KYC-CSRF: 1`" }
     adminSession: { type: apiKey, in: cookie, name: __Host-kyc_admin, description: "POST also needs the admin site's exact Origin and `X-KYC-CSRF: 1`" }
+    panelAdministrator: { type: apiKey, in: header, name: X-WB-Admin, description: "An administrator of the platform's own panel, named by the platform: base64url of `{\"id\",\"name\"}`, signed together with the request (context `WB-KYC-V1 platform-admin->kyc`, one more line: the SHA-256 of this header) by a key that was registered with review access. The service keeps an account for the person, a reviewer at first, and records what they open and decide under their name" }
     officerCall: { type: http, scheme: bearer, description: "Made for one call, given only to the officer. It dies with the call or with the user's session" }
   requestBodies:
     Decision:
@@ -678,7 +679,7 @@ components:
                 properties:
                   code:
                     type: string
-                    enum: [ACCESS_EXPIRED, CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_ESCALATED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CHALLENGE_EXPIRED, CONSENT_REQUIRED, DATE_INVALID, DECLARATION_EXPIRED, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RANGE_INVALID, OWN_ACCOUNT, RATE_LIMITED, RECORDING_CHANGED, RECORDING_REQUIRED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, TRANSCRIPT_NOT_AGREED, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
+                    enum: [ACCESS_EXPIRED, CALL_LIMIT, CALL_UNAVAILABLE, CAMERA_REQUIRED, CASE_ALREADY_OPEN, CASE_CLOSED, CASE_ESCALATED, CASE_INCOMPLETE, CASE_NOT_REVIEWABLE, CHALLENGE_EXPIRED, CONSENT_REQUIRED, DATE_INVALID, DECLARATION_EXPIRED, FILE_INVALID, FILE_TOO_LARGE, FORBIDDEN, GRANT_INVALID, IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR, INVALID_TRANSITION, NOT_FOUND, RANGE_INVALID, OWN_ACCOUNT, PANEL_ACCOUNT, RATE_LIMITED, RECORDING_CHANGED, RECORDING_REQUIRED, SESSION_EXPIRED, SIGNATURE_INVALID, SIGN_IN_FAILED, STEP_NOT_ACTIVE, TRANSCRIPT_NOT_AGREED, VALIDATION_FAILED, VERSION_CONFLICT, VIDEO_LIMIT, VIDEO_UNAVAILABLE, WORKFLOW_UNSUPPORTED]
                   message: { type: string }
                   request_id: { type: string }
                   details: { type: array, items: { type: object } }

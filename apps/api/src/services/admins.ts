@@ -28,13 +28,14 @@ export async function signIn(app: App, input: { email: string; password: string;
   const wrong = new ApiError(401, "SIGN_IN_FAILED", "The details are not correct, or the account is locked for a while.");
   const found = await asPlatform(app, (tx) => tx.admin.findUnique({ where: { email: input.email.toLowerCase() }, include: { tenant: true } }));
   const passwordOk = await verifyPassword(input.password, found?.passwordHash ?? (await (decoy ??= hashPassword("decoy"))));
-  if (!found) throw wrong;
+  // An account of a platform's panel has no password and no authenticator, and no address to be found by.
+  if (!found || !found.passwordHash || !found.totpEnc) throw wrong;
 
   const token = await forTenant(app, found.tenantId, async (tx) => {
     await tx.$queryRaw`select id from admins where id = ${found.id}::uuid for update`;
     const admin = await tx.admin.findUniqueOrThrow({ where: { id: found.id } });
     if (admin.disabledAt || (admin.lockedUntil && admin.lockedUntil > app.now())) return null;
-    const step = passwordOk ? verifyTotp(open(app.config.masterKey, admin.totpEnc, `admin:${admin.id}:totp`), input.code, admin.totpStep, app.now()) : null;
+    const step = passwordOk && admin.totpEnc ? verifyTotp(open(app.config.masterKey, admin.totpEnc, `admin:${admin.id}:totp`), input.code, admin.totpStep, app.now()) : null;
     const actor: Actor = { type: "admin", id: admin.id };
     if (step === null) {
       const failures = admin.failures + 1;
@@ -76,6 +77,25 @@ export async function addAdmin(app: App, tx: Tx, tenant: Tenant, input: NewAdmin
   await audit(app, tx, { tenantId: tenant.id, actor, action: "admin.create", targetType: "admin", targetId: id, data: { role: input.role } });
   return id;
 }
+/**
+ * The account of an administrator who works in the platform's own panel, made the first time the platform names them.
+ * It starts as a reviewer, the least that can look at a case and decide it; an administrator of this service can
+ * change that, or switch the account off, on the staff page. A new name at the platform is taken over.
+ */
+export async function panelAdmin(app: App, tenant: Tenant, named: { id: string; name: string }, keyId: string): Promise<Admin> {
+  const where = { tenantId_externalId: { tenantId: tenant.id, externalId: named.id } };
+  return forTenant(app, tenant.id, async (tx) => {
+    const known = await tx.admin.findUnique({ where });
+    if (known) return known.name === named.name ? known : tx.admin.update({ where: { id: known.id }, data: { name: named.name } });
+    const id = uuid();
+    const added = await tx.admin.createMany({ data: [{ id, tenantId: tenant.id, externalId: named.id, name: named.name, role: "REVIEWER", createdAt: app.now() }], skipDuplicates: true });
+    // Two first requests at the same moment: the other one made it.
+    if (added.count !== 1) return tx.admin.findUniqueOrThrow({ where });
+    await audit(app, tx, { tenantId: tenant.id, actor: { type: "platform", id: keyId }, action: "admin.create", targetType: "admin", targetId: id, data: { role: "REVIEWER", panel: true } });
+    return tx.admin.findUniqueOrThrow({ where: { id } });
+  });
+}
+
 /** The operator's way, for the first administrator of a platform. */
 export async function createAdmin(app: App, tenant: Tenant, input: NewAdmin, totpSecret: Buffer): Promise<string> {
   const id = await forTenant(app, tenant.id, (tx) => addAdmin(app, tx, tenant, input, totpSecret, { type: "platform", id: "cli" }));
