@@ -3,6 +3,7 @@ import { act, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Assistant } from "../src/components/Assistant";
+import { cameraIn } from "../src/components/Journey";
 import { useCall, type Call } from "../src/components/useCall";
 import { Providers } from "../src/components/Providers";
 import { WelcomeStep } from "../src/components/WelcomeStep";
@@ -51,6 +52,8 @@ let call: Call;
 let root: Root;
 let page: HTMLElement;
 let filming = false;
+/** The step opens the camera without showing it: the check of the camera. */
+let taken = false;
 /** As wide as a computer, where the assistant stands beside the step. Otherwise a phone, where it can be made small. */
 let wide = true;
 const OFFER: CallOffer = { start: "voice", modes: [{ mode: "chat", recording: null }, { mode: "voice", recording: null }, { mode: "video", recording: null }], ready: true, agreed: false, weak_network_seconds: 8 };
@@ -60,7 +63,7 @@ let answer: () => Response;
 function Page(): ReactNode {
   const now = useCall();
   useLayoutEffect(() => { call = now; });
-  return <Assistant call={now} offer={offer} caseId="case_1" filming={filming} />;
+  return <Assistant call={now} offer={offer} caseId="case_1" filming={filming} taken={taken || filming} />;
 }
 const draw = (): Promise<void> => act(async () => root.render(<Providers origin="https://api.test" language="en" chosen theme=""><Page /></Providers>));
 const settle = async (ms = 0): Promise<void> => {
@@ -95,6 +98,7 @@ beforeEach(async () => {
   FakeRoom.all = [];
   offer = OFFER;
   filming = false;
+  taken = false;
   wide = true;
   vi.stubGlobal("matchMedia", () => ({ get matches() { return wide; }, addEventListener: () => undefined, removeEventListener: () => undefined }));
   Object.assign(mirror, { on: false, open: null });
@@ -437,6 +441,30 @@ it("gives the camera to a step that films", async () => {
   // Beside the step there is room for both: the assistant stays as it is, without the user's own picture.
   expect(pictures().map((v) => v.className)).toEqual([large]);
   expect(buttons()).toEqual(["Mute microphone", "End call"]);
+});
+it("leaves the camera to the check of the camera, and stays as large as it is", async () => {
+  // With the small picture open, a browser gives the check the same small size, and no camera is sharp enough.
+  taken = true;
+  await face();
+  expect(mirror.on).toBe(false);
+  expect(pictures().map((v) => v.getAttribute("aria-label"))).toEqual(["The AI assistant’s picture"]);
+  expect(buttons()).toEqual(["Chat", "Voice call", "Video call", "Mute microphone", "End call"]);
+  expect(page.textContent).not.toContain("Only you see your own camera.");
+  // On a phone too it keeps its size: this step shows no picture that needs the room.
+  wide = false;
+  await draw();
+  expect(buttons()).toContain("Make the assistant smaller");
+  taken = false;
+  await draw();
+  expect([mirror.on, pictures().length]).toEqual([true, 2]);
+});
+it("knows which steps open the camera and which of them show it", () => {
+  const found = Object.fromEntries(["WELCOME", "DEVICE_CHECK", "DOCUMENT_SELECTION", "DOCUMENT_FRONT", "DOCUMENT_BACK", "DOCUMENT_ANALYSIS", "ACTIVE_LIVENESS", "PASSIVE_LIVENESS", "VIDEO_DECLARATION"].map((type) => [type, cameraIn(type)]));
+  const [free, opened, shown] = [{ filming: false, taken: false }, { filming: false, taken: true }, { filming: true, taken: true }];
+  expect(found).toEqual({
+    WELCOME: free, DEVICE_CHECK: opened, DOCUMENT_SELECTION: free, DOCUMENT_FRONT: shown, DOCUMENT_BACK: shown,
+    DOCUMENT_ANALYSIS: free, ACTIVE_LIVENESS: shown, PASSIVE_LIVENESS: shown, VIDEO_DECLARATION: shown,
+  });
 });
 
 // ---- On a phone

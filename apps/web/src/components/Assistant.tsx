@@ -14,6 +14,8 @@ interface AssistantProps {
   caseId: string;
   /** The user's own camera is open in the step below and comes first, so the assistant makes room. */
   filming: boolean;
+  /** The step below opens the user's camera, shown or not. The user's own picture in a video call gives it back for that long. */
+  taken: boolean;
 }
 /** What every kind of session is given to draw itself. */
 interface Part {
@@ -59,7 +61,7 @@ function useAway(place: RefObject<HTMLElement | null>, on: boolean): boolean {
  * The AI assistant beside the steps. Chat, voice call and video call each have a screen of their own, and each is a session of its own:
  * the one the platform asked for starts by itself, and a press on another one changes to it.
  */
-export function Assistant({ call, offer, caseId, filming }: AssistantProps): ReactNode {
+export function Assistant({ call, offer, caseId, filming, taken }: AssistantProps): ReactNode {
   const { t, language } = useI18n();
   const wide = useWide();
   const [asking, setAsking] = useState<SessionMode | null>(null);
@@ -153,7 +155,7 @@ export function Assistant({ call, offer, caseId, filming }: AssistantProps): Rea
         <div inert={away} className={`stage flex flex-col gap-2 rounded-3xl p-2 lg:gap-3 lg:rounded-[1.75rem] lg:p-3 ${wide ? "h-[calc(100dvh-7.5rem)] max-h-[46rem] min-h-[30rem]" : ""}`}>
           {/* The other kind was asked for and the microphone was refused. What runs goes on. */}
           {note ? <p role="alert" className="rounded-xl bg-warn/15 px-3 py-2 text-sm text-warn">{t(`call.${note}`)}</p> : null}
-          {call.mode === "chat" ? <Chat {...part} /> : call.mode === "video" ? <VideoCall {...part} filming={filming} mirror={mirror} setMirror={setMirror} /> : <VoiceCall {...part} />}
+          {call.mode === "chat" ? <Chat {...part} /> : call.mode === "video" ? <VideoCall {...part} taken={taken || filming} mirror={mirror} setMirror={setMirror} /> : <VoiceCall {...part} />}
         </div>
       )}
       {away ? <div className="drop fixed inset-x-3 top-2 z-20"><Bar call={call} open={() => place.current?.scrollIntoView({ behavior: "smooth", block: "start" })} /></div> : null}
@@ -325,17 +327,18 @@ const openPreview = (): Promise<MediaStream> => {
   return navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "user" }, width: { ideal: 320 }, height: { ideal: 240 } } });
 };
 
-function VideoCall({ call, wide, modes, fold, filming, mirror, setMirror }: Part & { filming: boolean; mirror: boolean; setMirror: (on: boolean) => void }): ReactNode {
+function VideoCall({ call, wide, modes, fold, taken, mirror, setMirror }: Part & { taken: boolean; mirror: boolean; setMirror: (on: boolean) => void }): ReactNode {
   const { t } = useI18n();
-  // A step that films needs the camera itself, and a phone gives it to one user at a time.
-  const { video: own, state: camera } = useCamera("user", mirror && !filming, openPreview);
+  // A step that opens the camera needs it for itself. A phone gives it to one user at a time, and a computer gives
+  // a second one the size of this small picture: the check of the camera then found every camera too weak.
+  const { video: own, state: camera } = useCamera("user", mirror && !taken, openPreview);
   const now = doing(call);
   const state = useSaid(call, wide);
   const again = call.phase === "live" && call.video === "off" && call.videoNote !== "limit";
   const controls = (
     <>
       <Mute call={call} />
-      {filming ? null : (
+      {taken ? null : (
         <Round label={t(mirror ? "video.camera.off" : "video.camera.on")} tone={mirror ? "plain" : "on"} aria-pressed={!mirror} onClick={() => setMirror(!mirror)}>
           <Icon name={mirror ? "video" : "videoOff"} />
         </Round>
@@ -357,14 +360,14 @@ function VideoCall({ call, wide, modes, fold, filming, mirror, setMirror }: Part
         <Top call={call} state={state} fold={fold} />
         <div className={`absolute start-2.5 top-13 grid justify-items-start gap-1.5 ${wide ? "end-32" : "end-22"}`}><Remarks call={call} /></div>
         {/* The user's own picture. It goes from the camera to this corner and nowhere else. */}
-        {filming ? null : <video ref={own} autoPlay playsInline muted aria-label={t("video.self")} className={`absolute end-2.5 top-13 aspect-[3/4] -scale-x-100 rounded-xl border border-white/50 bg-black object-cover shadow-lg ${wide ? "w-24" : "w-16"} ${mirror && camera === "ready" ? "" : "hidden"}`} />}
+        {taken ? null : <video ref={own} autoPlay playsInline muted aria-label={t("video.self")} className={`absolute end-2.5 top-13 aspect-[3/4] -scale-x-100 rounded-xl border border-white/50 bg-black object-cover shadow-lg ${wide ? "w-24" : "w-16"} ${mirror && camera === "ready" ? "" : "hidden"}`} />}
         <Caption call={call} className={`subtitles absolute inset-x-0 bottom-0 px-4 pt-8 text-center text-sm ${wide ? "max-h-44 pb-24" : "max-h-36 pb-[4.5rem]"}`} />
         {/* As in any video call, what is pressed lies over the picture. */}
         {wide ? <div className="absolute inset-x-0 bottom-4 flex justify-center"><div className="glass flex items-center gap-3 rounded-full p-2">{controls}</div></div>
           : <div className="absolute inset-x-2 bottom-2 flex items-center gap-2">{modes}<span className="flex-1" />{controls}</div>}
       </div>
       <Sound call={call} />
-      {filming ? null : (
+      {taken ? null : (
         <p className="flex items-center justify-center gap-1.5 px-2 text-center text-xs leading-snug text-soft">
           <Icon name="lock" small />{t(mirror && camera === "blocked" ? "video.self.blocked" : "video.self.note")}
         </p>

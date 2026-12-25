@@ -27,8 +27,12 @@ const STEPS: Record<string, ComponentType<StepProps>> = {
   PASSIVE_LIVENESS: PhotoStep,
   VIDEO_DECLARATION: DeclarationStep,
 };
-/** The user's own camera is on in these. */
+/** The user's own camera is shown in these, and the assistant makes room for it. */
 const FILMING: unknown[] = [PhotoStep, MovementStep, DeclarationStep];
+/** These open the user's camera. A phone gives it to one user at a time, and a computer gives a second one the picture size of the first. */
+const CAMERA: unknown[] = [DeviceStep, ...FILMING];
+/** What the assistant has to know about the step it stands beside. */
+export const cameraIn = (type: string): { filming: boolean; taken: boolean } => ({ filming: FILMING.includes(STEPS[type]), taken: CAMERA.includes(STEPS[type]) });
 /** Only the platform's name and sign-in page, so that an ended session can still say where to go. */
 const KEEP = "kyc_platform";
 const FINAL = ["APPROVED", "REJECTED"];
@@ -77,7 +81,7 @@ export function Journey(): ReactNode {
         platform={platform.name} progress={{ steps: view.steps.map(state), label: code("step", step.type) }}
         // A session fills the place beside the step. Without one, the list of steps has it.
         side={call.phase === "off" ? <StepList view={view} current={step.id} /> : null}
-        assistant={<Assistant call={call} offer={view.call} caseId={view.case_id} filming={FILMING.includes(Step)} />} beside={assistantShown(call, view.call)}
+        assistant={<Assistant call={call} offer={view.call} caseId={view.case_id} {...cameraIn(step.type)} />} beside={assistantShown(call, view.call)}
       >
         <Step key={step.id} view={view} step={step} next={refresh} call={call} />
         <Help platform={platform} />
@@ -98,7 +102,7 @@ export function Journey(): ReactNode {
     <Screen
       platform={platform.name} mark="wait" title={t("sent.title")} text={t("sent.text", names)} actions={<>{back(true)}<Help platform={platform} /></>}
       // The officer still says goodbye after the last step.
-      assistant={call.phase === "off" ? null : <Assistant call={call} offer={null} caseId={view.case_id} filming={false} />} beside={call.phase !== "off"}
+      assistant={call.phase === "off" ? null : <Assistant call={call} offer={null} caseId={view.case_id} filming={false} taken={false} />} beside={call.phase !== "off"}
     >
       <dl className="rounded-xl bg-raise px-4 py-3">
         <dt className="text-sm text-soft">{t("sent.reference")}</dt>
