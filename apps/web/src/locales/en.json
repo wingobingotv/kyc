@@ -56,6 +56,7 @@
   "device.text": "Your browser will ask for permission to use the camera. Choose “Allow”. This is only a test: nothing is recorded or sent.",
   "device.start": "Turn on the camera",
   "device.weak": "This camera is not sharp enough for a readable document. Please use a phone.",
+  "device.works": "Your camera works.",
   "device.phone": "You can also continue on your phone: sign in to {{platform}} there. Finished steps are kept.",
   "camera.starting": "Starting the camera…",
   "camera.blocked": "The browser may not use the camera. Allow it in the browser’s site settings, then try again.",

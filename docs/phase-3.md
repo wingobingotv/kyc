@@ -190,6 +190,31 @@ The timeline of a case has three new entries by the AI assistant: it opened a st
 
 `calls`: `panel_details_enc`, `sight`, `sight_at`, all empty by default. `call_settings`: `officer_knows_details`, `camera_guidance`, `free_order`, all true by default. The version before this one runs with them in place.
 
+## Changed on 25 December 2026: an interface appears when the officer has announced it (DEV-433)
+
+The first real video session with the officer in the lead (25 December 2026, 14:01 to 14:05 UTC) showed in the record of the case what was wrong:
+
+| What the record showed | What was wrong |
+|---|---|
+| The camera test was opened at 14:01:45.8 and finished at 14:01:46.2 | It was on the screen for 0.4 seconds |
+| The back of the document was opened 1.1 seconds after the front was accepted | The officer was still speaking of the front |
+| A photo of the back was not accepted at 14:04:04; the officer closed the camera at 14:04:09 | The user was left with nothing to do, asked for a person and ended the call |
+| The page's frames were looked at and refused in turn | A hint about the live picture came every 3 seconds, not every 1.5 |
+
+What changed:
+
+- **The interface appears when the sentence that announces it has been said.** The officer says what the user does in the interface and calls `open_step` in the same breath. The tool waits until that sentence has been played, and with a face until the face has finished it, and opens the interface only then. Should the end of the sentence never be reported, it opens after 15 seconds all the same.
+- **Nothing is said after that.** An interface that was announced and has opened asks for no further word from the language model: the user is busy with it.
+- **An announcement that was cut off opens nothing.** When the user speaks into it, the library ends the tool. The language model is told once, at its next turn, that the interface has not appeared, because the call is then not in the conversation and it would take its own announcement for done.
+- **The officer cannot close an interface by itself.** `close_step` is refused unless the turn answers something the user has just said. After an attempt that was not accepted the interface stays open, and the officer is told so.
+- **A turn that the officer begins itself is a turn of its own.** Before, it could be taken for the rest of the user's turn when the last thing in the conversation was the answer of a tool. Then what the user had allowed a moment ago would still have counted.
+- **Every frame of the page is looked at.** The limit of one look a second now counts from when a frame came, not from when its look was over. A look at a document takes the engine about a second, so before, every second frame was refused.
+- **The camera test stays for a moment.** Where the officer opened it and the camera works, the page says so for 1.2 seconds before the step is sent.
+
+Not measured here: how the timing feels in a real voice or video session. The speed of the face's report that it has finished a sentence is only known from the library's code.
+
+The user's document was not read in that session (`NOT_READ` at the analysis). That was seen and is not looked into here.
+
 ## Before real users
 
 Everything listed for Phase 2 · LiveAvatar's written permission and a data processing agreement · the new sentence about the picture in the consent text checked by a lawyer · native speakers judging lips and voice together · a decision between LiveAvatar and bitHuman.

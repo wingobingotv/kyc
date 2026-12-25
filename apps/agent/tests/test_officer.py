@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx2 as httpx
 import pytest
-from livekit.agents import AgentSession, llm, metrics, room_io
+from livekit.agents import AgentSession, RunContext, llm, metrics, room_io
 from livekit.plugins import azure, elevenlabs
 
 from kyc_officer import officer as module
@@ -527,6 +527,88 @@ async def test_it_leads_the_user_to_each_step_and_opens_it_itself() -> None:
         await until(lambda: len(model.shown) == asked + 3)
         assert "has just finished" not in model.shown[-1] and "Next is DOCUMENT_FRONT" in model.shown[-1] and "has to be done before" in model.shown[-1]
         attending.cancel()
+
+
+async def test_an_interface_appears_when_the_officer_has_said_what_it_is_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not while it still speaks of the step before, and with a face not before the face has finished the sentence."""
+    kyc = Kyc()
+    order: list[str] = []
+    heard = RunContext.wait_for_playout
+
+    async def played(context: RunContext[None]) -> None:
+        order.append(f"waits, with {len(kyc.used)} used")
+        await heard(context)
+        order.append("said")
+
+    monkeypatch.setattr(RunContext, "wait_for_playout", played)
+    announces = "الان دوربین باز می‌شه؛ از روی کارت عکس بگیرید."
+    model = Model(("open_step", {"step": "DOCUMENT_FRONT"}, announces), "دوربین بازه.")
+    async with call(kyc, model) as (_, session):
+        await session.run(user_input="آماده‌ام")
+        assert order == ["waits, with 0 used", "said"] and kyc.used == [{"tool": "open_step", "step": "DOCUMENT_FRONT"}] and kyc.step and kyc.step["shown"]
+        # It has said what comes and the interface is there: it is not asked for another word.
+        assert said(session) == [announces] and len(model.shown) == 1 and model.replies == ["دوربین بازه."]
+        # An interface that did not open is something to talk about.
+        model.replies = [("open_step", {"step": "VIDEO_DECLARATION"}, "الان فیلم کوتاه رو می‌گیریم."), "اول باید عکس کارت رو بگیرید."]
+        await session.run(user_input="بریم سراغ فیلم")
+        assert said(session)[1:] == ["الان فیلم کوتاه رو می‌گیریم.", "اول باید عکس کارت رو بگیرید."]
+        # A sentence whose end is never reported does not keep the interface from the user.
+        monkeypatch.setattr(module, "SAID_WITHIN", 0.05)
+        monkeypatch.setattr(RunContext, "wait_for_playout", lambda _: asyncio.sleep(3600))
+        kyc.step, kyc.used, model.replies = dict(FRONT), [], [("open_step", {"step": "DOCUMENT_FRONT"}, announces)]
+        await session.run(user_input="آماده‌ام")
+        assert kyc.used == [{"tool": "open_step", "step": "DOCUMENT_FRONT"}]
+
+
+async def test_an_announcement_that_was_cut_off_opens_nothing_and_the_officer_is_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user speaks into the announcement. The call of the tool is then not in the conversation, and the model would
+    take the interface for open."""
+    kyc = Kyc()
+
+    async def cut(_: RunContext[None]) -> None:
+        raise asyncio.CancelledError
+
+    played = RunContext.wait_for_playout
+    monkeypatch.setattr(RunContext, "wait_for_playout", cut)
+    model = Model(("open_step", {"step": "DOCUMENT_FRONT"}, "الان دوربین باز می‌شه."), ("open_step", {"step": "DOCUMENT_FRONT"}, "بله، همین کارت. الان دوربین باز می‌شه."), "بفرمایید.")
+    async with call(kyc, model) as (_, session):
+        await session.run(user_input="آماده‌ام")
+        assert kyc.used == [] and kyc.step and not kyc.step["shown"]
+        monkeypatch.setattr(RunContext, "wait_for_playout", played)
+        await session.run(user_input="همین کارت خوبه؟")
+        assert "it has not appeared on the user's screen" in model.shown[-1]
+        assert kyc.used == [{"tool": "open_step", "step": "DOCUMENT_FRONT"}] and kyc.step["shown"]
+        # Told once.
+        await session.run(user_input="ممنون")
+        assert "it has not appeared" not in model.shown[-1]
+
+
+async def test_it_takes_an_interface_away_only_when_the_user_has_just_asked() -> None:
+    """In its first real session it closed the camera after a photo that was not accepted, and the user was left with nothing."""
+    kyc = Kyc()
+    kyc.step = {**FRONT, "shown": True, "problem": "The photo was too dark.", "attempts_left": 4}
+    model = Model(("close_step", {}), "لطفاً نور رو بیشتر کنید و دوباره عکس بگیرید.")
+    async with call(kyc, model) as (officer, session):
+        # Told by the platform that an attempt failed: the camera stays, and it is told why it may not close it.
+        await session.generate_reply(instructions="The last attempt was not accepted.")
+        assert kyc.used == [] and "The user has not asked for this" in model.shown[-1] and kyc.step["shown"]
+        # The user asks for a pause.
+        model.replies = [("close_step", {})]
+        await session.run(user_input="یه لحظه صبر کنید، یه سؤال دارم")
+        assert kyc.used == [{"tool": "close_step"}] and not kyc.step["shown"]
+        # As it went in that session: the user is ready, the officer announces and opens, and the photo is not accepted.
+        # What it is then told is a turn of its own, not the rest of the user's.
+        kyc.used, model.replies = [], [("open_step", {"step": "DOCUMENT_FRONT"}, "الان دوربین باز می‌شه."), ("close_step", {}), "نزدیک‌تر بگیرید."]
+        await session.run(user_input="آماده‌ام")
+        await officer._begin(session, "The last attempt was not accepted.")
+        assert kyc.used == [{"tool": "open_step", "step": "DOCUMENT_FRONT"}] and kyc.step["shown"] and said(session)[-1] == "نزدیک‌تر بگیرید."
+    async with kyc.api() as api:
+        kyc.step = {**FRONT, "shown": True}
+        now = await api.situation()
+        assert module._turn(now.step, now).endswith("The interface stays open, and they try again there: do not close it.")
+        kyc.step = dict(FRONT)
+        now = await api.situation()
+        assert module._turn(now.step, now) == "Tell the user kindly what to do differently, in one or two sentences."
 
 
 @pytest.mark.parametrize(("heard", "passed"), [

@@ -259,9 +259,13 @@ it("tests the camera by itself when the officer has opened the test, and once", 
   await draw(DeviceStep, {}, { opened: true }, true);
   await settle();
   expect(opened).toHaveBeenCalledTimes(1);
+  // The user sees that it worked before the test goes away: it is not sent in the same moment.
+  expect(page.querySelector("[role=status]")?.textContent).toBe("Your camera works.");
+  expect(asked).toEqual([]);
+  await settle(1200);
   expect(asked).toEqual([{ path: "/device-check", body: { camera: true } }]);
   await draw(DeviceStep, {}, { opened: true }, true);
-  await settle();
+  await settle(1200);
   expect(opened).toHaveBeenCalledTimes(1);
 });
 it("leaves the test of the camera to a press after a refusal, and where no officer leads", async () => {
@@ -272,12 +276,16 @@ it("leaves the test of the camera to a press after a refusal, and where no offic
   expect(asked).toEqual([]);
   found = { width: 1920, height: 1080 };
   await press("Try again");
+  await settle(1200);
   expect(asked).toEqual([{ path: "/device-check", body: { camera: true } }]);
   await act(async () => root.render(null));
   opened.mockClear();
+  asked.length = 0;
   await draw(DeviceStep);
   await settle();
   expect(opened).not.toHaveBeenCalled();
+  // Where no officer leads, the user pressed and goes on at once.
   await press("Turn on the camera");
   expect(opened).toHaveBeenCalledTimes(1);
+  expect(asked).toEqual([{ path: "/device-check", body: { camera: true } }]);
 });

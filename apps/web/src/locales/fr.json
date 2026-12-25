@@ -56,6 +56,7 @@
   "device.text": "Votre navigateur vous demandera l’accès à la caméra. Choisissez « Autoriser ». Ce n’est qu’un test : rien n’est enregistré ni envoyé.",
   "device.start": "Activer la caméra",
   "device.weak": "Cette caméra n’est pas assez nette pour un document lisible. Utilisez plutôt un téléphone.",
+  "device.works": "Votre caméra fonctionne.",
   "device.phone": "Vous pouvez aussi continuer sur votre téléphone : connectez-vous-y à {{platform}}. Les étapes terminées sont conservées.",
   "camera.starting": "Démarrage de la caméra…",
   "camera.blocked": "Le navigateur n’a pas accès à la caméra. Autorisez-la dans les réglages du site, puis réessayez.",

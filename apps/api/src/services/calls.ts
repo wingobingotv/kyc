@@ -438,7 +438,9 @@ export async function lookAt(app: App, user: UserContext, stepId: string, frame:
   if (!turn) return { sight: null };
   const seen = await orNull(app, "LOOK", enginesFor(app, user.tenant.id).then((e) => e.looks?.look(frame, turn.subject) ?? null));
   const sight = seen !== null && Object.hasOwn(SIGHT_GUIDE, seen) ? seen : null;
-  const { count } = await forTenant(app, user.tenant.id, (tx) => tx.call.updateMany({ where: { id: turn.call.id, status: { in: [...OPEN] }, panelStepId: stepId }, data: { sight, sightAt: app.now() } }));
+  // The time stays that of the frame: what was seen is as old as the picture, and the next frame is not kept waiting for
+  // as long as this look took. Counted from its end, every second frame of the page was refused.
+  const { count } = await forTenant(app, user.tenant.id, (tx) => tx.call.updateMany({ where: { id: turn.call.id, status: { in: [...OPEN] }, panelStepId: stepId }, data: { sight } }));
   // The officer hears of a change at once. What stays as it was, it knows already.
   if (count && sight !== turn.call.sight) await app.rooms?.tell(roomOf(turn.call)).catch(() => undefined);
   return { sight: count ? sight : null };

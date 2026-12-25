@@ -12,7 +12,8 @@ from typing import Any, Literal
 
 import httpx2 as httpx
 from livekit import rtc
-from livekit.agents import Agent, AgentSession, ModelSettings, StopResponse, ToolError, function_tool, llm, room_io
+from livekit.agents import Agent, AgentSession, ModelSettings, RunContext, StopResponse, ToolError, ToolResult, function_tool, llm, room_io
+from livekit.agents.voice import SpeechHandle
 
 from .api import CallOver, EndReason, OfficerApi, Persona, Situation, Step
 from .face import Enter, Face, Stage
@@ -36,6 +37,9 @@ QUIET = 20.0
 QUIET_IN_CHAT = 45.0
 # For each step. After that it waits: the user may have gone to fetch the document.
 MAX_NUDGES = 2
+# An interface appears when the officer has said what it is for. Should the end of that sentence never be reported, for
+# example by a face that has stopped, the interface appears after this long all the same.
+SAID_WITHIN = 15.0
 # Between two hints about the live camera picture. Someone who is moving the document needs a moment to do it.
 HINT_EVERY = 5.0
 
@@ -67,6 +71,8 @@ BACK = "The user was in this verification with you before, and that conversation
 # Why the officer's own tool refuses to fill in a detail. The model is told, so that it asks instead of guessing.
 NOTHING_SAID = "The user has told you nothing new since you last filled in the form. Say what you filled in, ask for the next detail, and wait for the answer. Never fill in something the user has not said."
 NOT_SAID = "The user did not say this {what} in figures, so nothing was filled in. Never guess it. Ask the user to say it slowly, digit by digit, or open the interface so that they type it there."
+NOT_ASKED = "The user has not asked for this, so the interface stays open: they are busy with it, and an attempt that was not accepted is tried again there. Say in one or two sentences what to do differently, or nothing."
+CUT_OFF = "You were interrupted while you announced an interface, so it has not appeared on the user's screen. Answer what the user said first. If it is still what comes and they are ready, say in one sentence what they do in it and call open_step with it."
 LOOKED = "You looked a moment ago, and nothing has happened since. Do not look again: say what you have to say, or wait for the user."
 NUDGE = "It has been quiet for a while, and the user's screen still shows only you. Go on yourself: ask again for what you need, or open the interface if the user is ready."
 
@@ -116,7 +122,7 @@ def describe(now: Situation) -> str:
 def _turn(before: Step | None, now: Situation) -> str:
     """What has just happened, and what the officer is to make of it."""
     if before is None or now.step is None or before.type == now.step.type:
-        return "Tell the user kindly what to do differently, in one or two sentences."
+        return f"Tell the user kindly what to do differently, in one or two sentences.{' The interface stays open, and they try again there: do not close it.' if now.step and now.step.shown else ''}"
     if before.type in now.done:
         return f"The user has just finished {before.type}. Say so in a few words, and go straight on with what is next."
     # A check has sent the user back. Nothing was finished, so nothing is praised.
@@ -180,6 +186,14 @@ class Officer(Agent):
         self._acting = False
         # It has looked at the situation in this turn, and has done nothing since that could have changed it.
         self._looked = False
+        # Whether this turn answers something the user said, and whether the officer has said something in its current step.
+        self._asked = False
+        self._spoke = False
+        # A turn that the officer begins itself, because something has happened: not what follows a tool of the turn before.
+        self._fresh = False
+        # An announcement was cut off before its interface appeared, and the model has not been told yet; and what it is told in this turn.
+        self._cut_off = False
+        self._note: str | None = None
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
         self._active = time.monotonic()
@@ -204,11 +218,18 @@ class Officer(Agent):
         what follows a tool in the same turn is passed on sentence by sentence, without the sentences that were just said.
         What comes first is not held back: it is spoken as it arrives."""
         facts = [item for item in chat_ctx.items if not (isinstance(item, llm.ChatMessage) and item.role in ("system", "developer"))]
-        again = self._acting and bool(facts) and facts[-1].type == "function_call_output"
+        again = self._acting and not self._fresh and bool(facts) and facts[-1].type == "function_call_output"
         if not again:
             self._said, self._looked = [], False
-        self._acting, rest = False, ""
-        async for chunk in Agent.default.llm_node(self, chat_ctx if self._knows else for_model(chat_ctx), tools, model_settings):
+            self._asked = bool(facts) and isinstance(facts[-1], llm.ChatMessage) and facts[-1].role == "user"
+            self._note, self._cut_off = CUT_OFF if self._cut_off else None, False
+        self._acting, self._spoke, self._fresh, rest = False, False, False, ""
+        shown = chat_ctx if self._knows else for_model(chat_ctx)
+        if self._note:
+            # The call of a tool that was cut off is not in the conversation, so the model would take its own announcement for done.
+            shown = shown.copy()
+            shown.add_message(role="system", content=self._note)
+        async for chunk in Agent.default.llm_node(self, shown, tools, model_settings):
             text = chunk if isinstance(chunk, str) else chunk.delta.content if isinstance(chunk, llm.ChatChunk) and chunk.delta else None
             if isinstance(chunk, llm.ChatChunk) and chunk.delta and chunk.delta.tool_calls:
                 self._acting = True
@@ -217,6 +238,7 @@ class Officer(Agent):
                 continue
             rest += text
             if not again:
+                self._spoke = self._spoke or bool(text.strip())
                 yield chunk
                 continue
             if isinstance(chunk, llm.ChatChunk) and chunk.delta and (chunk.delta.tool_calls or chunk.usage):
@@ -224,11 +246,13 @@ class Officer(Agent):
             *whole, rest = _SENTENCE.split(rest)
             for sentence in whole:
                 if self._new(sentence):
+                    self._spoke = True
                     yield f"{sentence} "
         if not again:
             for sentence in _SENTENCE.split(rest):
                 self._new(sentence)
         elif rest.strip() and self._new(rest):
+            self._spoke = True
             yield rest
 
     def _new(self, sentence: str) -> bool:
@@ -265,8 +289,8 @@ class Officer(Agent):
         return {"unchanged": True, "note": LOOKED} if self._looked else await self._use("get_current_step")
 
     @function_tool
-    async def open_step(self, step: StepName, document: str | None = None, country: str | None = None) -> dict[str, Any]:
-        """Open the interface of a step on the user's screen: the one that is next, or another one that you were told is possible now. Only there can the user do the step. It closes by itself when the step is done.
+    async def open_step(self, context: RunContext[None], step: StepName, document: str | None = None, country: str | None = None) -> Any:
+        """Open the interface of a step on the user's screen: the one that is next, or another one that you were told is possible now. Only there can the user do the step. It closes by itself when the step is done. Call it together with the sentence that says what the user does in it: the interface appears when that sentence has been said.
 
         Args:
             step: the step to open, as you were told it
@@ -274,11 +298,26 @@ class Officer(Agent):
             country: only for DOCUMENT_SELECTION: the country that issued it, as two capital letters, for example IR, AF, TR, DE
         """
         said = {"document": (document or "").strip().upper().replace(" ", "_"), "country": (country or "").strip().upper()}
-        return await self._use("open_step", step=step, **{name: value for name, value in said.items() if (_KIND if name == "document" else _COUNTRY).fullmatch(value)})
+        # The user should hear what an interface is for before it is in front of them, and not see the next one while the
+        # officer still speaks of the last. With a face, this is when the face has finished the sentence.
+        announced = self._spoke
+        try:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(context.wait_for_playout(), SAID_WITHIN)
+        except asyncio.CancelledError:
+            # The user spoke into the announcement. Nothing is put in front of someone who may just have said "wait".
+            self._cut_off = True
+            raise
+        answer = await self._use("open_step", step=step, **{name: value for name, value in said.items() if (_KIND if name == "document" else _COUNTRY).fullmatch(value)})
+        # It has said what comes, and the interface is there: the user is busy with it, and there is nothing to add.
+        return ToolResult(answer, reply_required=False) if announced and answer.get("opened") else answer
 
     @function_tool
     async def close_step(self) -> dict[str, Any]:
-        """Take the open interface off the user's screen, because they want to pause or ask something first. What they have done is kept."""
+        """Take the open interface off the user's screen, because they have just said that they want to pause or ask something first. What they have done is kept."""
+        # In its first real session the officer took the camera away after a photo that was not accepted, and the user was left with nothing to do.
+        if not self._asked:
+            raise ToolError(NOT_ASKED)
         return await self._use("close_step")
 
     @function_tool
@@ -415,7 +454,7 @@ class Officer(Agent):
                 return None
         opening = session.say(self.line("opening"), allow_interruptions=False)
         if self._now.step:
-            session.generate_reply(instructions=f"{describe(self._now)} {BACK if self._after_break else GO_ON if self._resumed else BEGIN}")
+            self._begin(session, f"{describe(self._now)} {BACK if self._after_break else GO_ON if self._resumed else BEGIN}")
         misses = 0
         while True:
             if await self._pause():
@@ -453,13 +492,18 @@ class Officer(Agent):
                 await opening
                 # Whatever is being said is about something that is over.
                 session.interrupt()
-                session.generate_reply(instructions=f"{describe(now)} {_turn(before, now)}")
+                self._begin(session, f"{describe(now)} {_turn(before, now)}")
             elif not now.step.shown and self._nudges < MAX_NUDGES and self._quiet(session):
                 self._nudges += 1
-                session.generate_reply(instructions=f"{describe(now)} {NUDGE}")
+                self._begin(session, f"{describe(now)} {NUDGE}")
             elif hint := self._hint(session, now):
                 await opening
                 session.say(hint)
+
+    def _begin(self, session: AgentSession[None], instructions: str) -> SpeechHandle:
+        """A turn that the officer takes by itself, told what has happened."""
+        self._fresh = True
+        return session.generate_reply(instructions=instructions)
 
     def _hint(self, session: AgentSession[None], now: Situation) -> str | None:
         """What to say about the live camera picture, if anything: only what is new, never into a sentence of either side,
@@ -480,7 +524,7 @@ class Officer(Agent):
         """The face went away in the middle of a sentence, and the rest of the sentence with it."""
         if self._now.step and not self._leaving:
             session.interrupt()
-            session.generate_reply(instructions=f"{describe(self._now)} The sound was gone for a moment. Continue in one or two sentences where you were, without mentioning a technical reason.")
+            self._begin(session, f"{describe(self._now)} The sound was gone for a moment. Continue in one or two sentences where you were, without mentioning a technical reason.")
 
     async def _leave(self, session: AgentSession[None], line: Literal["finished", "time_up", "goodbye"], reason: EndReason) -> EndReason:
         self._leaving = True
