@@ -927,5 +927,8 @@
   "action.settings.reports": "إعدادات: التقارير",
   "action.settings.speech": "إعدادات: الكلام",
   "action.support.handled": "الرد على طلب مساعدة",
-  "action.webhook.redeliver": "إعادة إرسال Webhook"
+  "action.webhook.redeliver": "إعادة إرسال Webhook",
+  "service.writer": "النموذج اللغوي الخاص بنا",
+  "service.writer.for": "ملخّصات التقارير",
+  "serviceError.NOT_READY": "غير جاهز. بعد التحديث ينزّل نموذجه ويحمّله أولًا"
 }

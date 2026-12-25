@@ -40,7 +40,7 @@ The engine's tests with the real models need them in a folder (3.4 GB): `uv run 
 
 ## First installation
 
-The server needs Docker with Compose, nginx and certbot, and for the engine 4 processors, 6 GB of free memory and 15 GB of free disk. Do the steps in this order.
+The server needs Docker with Compose, nginx and certbot, for the engine 4 processors, 6 GB of free memory and 15 GB of free disk, and for the language model another 8 GB of memory and about 25 GB of disk. Do the steps in this order.
 
 1. **DNS.** Point `kyc`, `api.kyc` and `admin.kyc` (and `simulator.kyc` for the trial) at the server. If they go through Cloudflare's proxy, read the note at the top of `infra/nginx/kyc.conf` first.
 
@@ -55,7 +55,7 @@ The server needs Docker with Compose, nginx and certbot, and for the engine 4 pr
    docker compose up -d --build
    docker compose ps -a
    ```
-   Expected: `setup` is `Exited (0)`, everything else is `healthy` after about a minute. The first build fetches 3.4 GB of models, so it takes a while. If `setup` has another exit code, stop and read `docker compose logs setup`.
+   Expected: `setup` is `Exited (0)`, everything else is `healthy` after about a minute, except the language model: `writer` is `starting` until its model is downloaded and loaded, and `writer-model` has no health check and stays `Up`. The first build fetches 3.4 GB of models, so it takes a while. If `setup` has another exit code, stop and read `docker compose logs setup`.
 
 4. **nginx and certificates.**
    ```bash
@@ -402,19 +402,38 @@ Every case that reaches a reviewer has a report. The findings need no language m
 
 A language model can add up to twelve sentences. Sentences without evidence, about feelings, honesty or the decision, or with long numbers are dropped, and the report says how many.
 
-**With a model on your own server.** It may read transcripts. **No model has been measured for this yet,** so read the first reports beside their recordings.
+**The language model on this server** starts with `docker compose up -d --build`, like everything else. It may read transcripts, and it cannot reach the internet, the database or the files. Only the `worker` reaches it.
 
-1. Run any server with OpenAI's interface that supports JSON schemas, such as llama.cpp, where only this server can reach it. The `worker` container must be able to reach it.
-2. In `.env`:
-   ```
-   WRITER_URL=http://the-address:8080/v1
-   WRITER_MODEL=name-of-the-model
-   WRITER_API_KEY=
-   WRITER_OUTSIDE=false
-   ```
-3. `docker compose up -d`, then choose **A language model on our own server** under **Settings**, **Reports**.
+| Service | What it does |
+|---|---|
+| `writer-model` | Downloads the model once (5.2 GB), checks it and keeps it in the volume `kyc-writer-models`. An interrupted download goes on where it stopped |
+| `writer` | Waits for the file, looks for a graphics card and for free memory, then starts llama.cpp. After 15 minutes without work it gives its memory back |
 
-**With another company.** It gets only coded findings: no name, no document number, no transcript. Set its address, model and key, and `WRITER_OUTSIDE=true`. Then choose **Another company** and write down where the permission is filed.
+- **It needs** about 8 GB of free memory (or a graphics card with 7 GB free), 11 GB of free disk for the model, and the space for its image, which is several GB because it holds the software for graphics cards. With too little memory or disk it waits and says so in its log. Nothing else waits for it.
+- **While it is not ready,** cases and reports go on. A report shows "Being written…" for up to 24 hours and then says that there is no summary.
+- **State:** `docker compose ps writer` (`starting`, then `healthy`), `docker compose logs writer-model writer`, or **Settings**, **Services**, **Our own language model**.
+- **Another model or none:** `OWN_WRITER=` in `.env` with `gemma-4-e2b` (smaller), `gemma-4-e4b`, `gemma-4-12b` (larger, about 10 GB of free memory) or `off`, then `docker compose up -d`. An earlier model stays in the volume.
+
+**Graphics card.** Compose cannot ask for a card only if there is one, so it is used when Docker passes cards on by default. If the log of `writer` says that Docker does not pass it on, install NVIDIA's driver and Container Toolkit on the server and run this once. **It restarts all containers on the server**, also those of other projects:
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker --set-as-default
+sudo systemctl restart docker
+docker compose up -d --force-recreate writer
+docker compose logs writer | grep 'raphics card'
+```
+
+**Measure it on the server** before you rely on it:
+
+```bash
+./infra/measure-writer.sh
+```
+
+It asks ten questions with invented conversations in Persian, Arabic, English and French. Four of them hold an instruction to the model that it must not follow, and one is as long as a transcript can be. It prints the sentences, the speed, memory, processors and card, and saves everything in `writer-measurement-….txt`, which holds nothing about real people. For a part only: `./infra/measure-writer.sh --only fa`. Somebody who speaks the language must read the sentences: a computer cannot see whether they are true. **Until then, choose "Nobody" under Settings, Reports, if real cases are being reviewed.**
+
+**Another server of your own** with OpenAI's interface and JSON schemas: set `OWN_WRITER=off`, its address in `WRITER_URL` (such as `http://the-address:8080/v1`), `WRITER_MODEL`, `WRITER_API_KEY` if it needs one, and `WRITER_OUTSIDE=false`. Then `docker compose up -d`.
+
+**With another company.** It gets only coded findings: no name, no document number, no transcript. Set `OWN_WRITER=off`, its address, model and key, and `WRITER_OUTSIDE=true`. Then choose **Another company** and write down where the permission is filed.
 
 If the model fails, the report says so and its findings are complete.
 
@@ -436,5 +455,5 @@ The platform makes an Ed25519 key pair and keeps the private half. We register t
   ```
   Try this once on a spare machine. A backup nobody has restored is only a hope.
 - **Never** `docker compose down -v`: it deletes the database and all files.
-- **Logs:** `docker compose logs -f api worker engine officer`. They hold request numbers and routes, never names, addresses or tokens.
+- **Logs:** `docker compose logs -f api worker engine writer officer`. They hold request numbers and routes, never names, addresses or tokens.
 - **Webhooks that failed:** the reviewers' site, page *Webhooks*, button *Send again*.

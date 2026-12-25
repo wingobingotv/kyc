@@ -74,7 +74,10 @@ const schema = Joi.object({
   // Part of an address, so nothing else may stand in it.
   AZURE_SPEECH_REGION: Joi.string().pattern(/^[a-z0-9]+$/).empty(""),
   LIVEAVATAR_API_KEY: Joi.string().empty(""),
-  // See "Reports" in README.md.
+  // See "Reports" in README.md. The language model that runs beside this service, by its name in infra/writer/models.
+  OWN_WRITER: Joi.string().valid("off", "gemma-4-e2b", "gemma-4-e4b", "gemma-4-12b").empty("").default("off"),
+  OWN_WRITER_URL: Joi.string().uri({ scheme: ["http"] }).when("OWN_WRITER", { is: "off", then: Joi.allow(""), otherwise: Joi.required() }),
+  // Another server instead.
   WRITER_URL: Joi.string().uri({ scheme: ["http", "https"] }).empty(""),
   WRITER_MODEL: Joi.string().max(120).empty("").when("WRITER_URL", { is: Joi.exist(), then: Joi.required() }),
   WRITER_API_KEY: Joi.string().empty(""),
@@ -128,7 +131,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       azure: value.AZURE_SPEECH_KEY && value.AZURE_SPEECH_REGION ? { key: value.AZURE_SPEECH_KEY, region: value.AZURE_SPEECH_REGION } : null,
       liveAvatar: value.LIVEAVATAR_API_KEY ? { key: value.LIVEAVATAR_API_KEY } : null,
     },
-    writer: value.WRITER_URL ? { url: value.WRITER_URL.replace(/\/$/, ""), key: value.WRITER_API_KEY ?? null, model: value.WRITER_MODEL, outside: value.WRITER_OUTSIDE } : null,
+    writer: value.WRITER_URL ? { url: value.WRITER_URL.replace(/\/$/, ""), key: value.WRITER_API_KEY ?? null, model: value.WRITER_MODEL, outside: value.WRITER_OUTSIDE }
+      : value.OWN_WRITER !== "off" ? { url: `${value.OWN_WRITER_URL}/v1`, key: null, model: value.OWN_WRITER, outside: false, health: `${value.OWN_WRITER_URL}/health` } : null,
     smtpUrl: value.SMTP_URL || null,
     mailFrom: value.MAIL_FROM,
   };

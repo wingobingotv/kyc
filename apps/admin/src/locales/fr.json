@@ -927,5 +927,8 @@
   "action.settings.reports": "Réglages : rapports",
   "action.settings.speech": "Réglages : voix",
   "action.support.handled": "Demande d’aide traitée",
-  "action.webhook.redeliver": "Webhook renvoyé"
+  "action.webhook.redeliver": "Webhook renvoyé",
+  "service.writer": "Notre modèle de langage",
+  "service.writer.for": "Résumés des rapports",
+  "serviceError.NOT_READY": "Pas prêt. Après une mise à jour, il télécharge puis charge d’abord son modèle"
 }

@@ -1,7 +1,7 @@
 import type { Config } from "../core/config.js";
 
 /** The outside and inside services that a platform can depend on. */
-export const PROVIDERS = ["google", "openai", "azure", "elevenlabs", "liveavatar", "engine", "media", "mail"] as const;
+export const PROVIDERS = ["google", "openai", "azure", "elevenlabs", "liveavatar", "engine", "writer", "media", "mail"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 export interface Offer { id: string; name: string; language?: string }
 export interface Offers { models?: Offer[]; voices?: Offer[]; avatars?: Offer[] }
@@ -40,6 +40,13 @@ export async function checkProvider(name: Provider, config: Config, send: typeof
 interface AzureVoice { ShortName: string; DisplayName: string; Gender: string; Locale: string; Status: string }
 interface Avatars { data: { results: { id: string; name: string; status: string; is_expired: boolean }[] } }
 
+async function alive(url: string, send: typeof fetch): Promise<Offers> {
+  const res = await send(url, { signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => { throw failure("NOT_REACHED"); });
+  await res.body?.cancel();
+  if (!res.ok) throw failure(`HTTP_${res.status}`);
+  return {};
+}
+
 /** Null: not set up on this server. */
 const CHECKS: Record<Provider, (config: Config, ask: Ask, send: typeof fetch) => (() => Promise<Offers>) | null> = {
   google: ({ providers: { google } }, ask) => google && (async () => {
@@ -64,18 +71,10 @@ const CHECKS: Record<Provider, (config: Config, ask: Ask, send: typeof fetch) =>
     const [own, open] = await Promise.all(["avatars", "avatars/public"].map((path) => ask<Avatars>(`https://api.liveavatar.com/v1/${path}?page_size=100`, { "x-api-key": liveAvatar.key })));
     return { avatars: [...own!.data.results, ...open!.data.results].filter((a) => a.status === "ACTIVE" && !a.is_expired).map((a) => ({ id: a.id, name: a.name })) };
   }),
-  engine: ({ engine }, _ask, send) => engine && (async () => {
-    const res = await send(`${engine.url}/healthz`, { signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => { throw failure("NOT_REACHED"); });
-    await res.body?.cancel();
-    if (!res.ok) throw failure(`HTTP_${res.status}`);
-    return {};
-  }),
-  media: ({ liveKit }, _ask, send) => liveKit && (async () => {
-    const res = await send(liveKit.url, { signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => { throw failure("NOT_REACHED"); });
-    await res.body?.cancel();
-    if (!res.ok) throw failure(`HTTP_${res.status}`);
-    return {};
-  }),
+  engine: ({ engine }, _ask, send) => engine && (() => alive(`${engine.url}/healthz`, send)),
+  // Only the one that runs beside this service. Until its model is downloaded and loaded, it does not answer.
+  writer: ({ writer }, _ask, send) => (writer?.health ? () => alive(writer.health!, send).catch(() => { throw failure("NOT_READY"); }) : null),
+  media: ({ liveKit }, _ask, send) => liveKit && (() => alive(liveKit.url, send)),
   // Whether mail arrives shows only in the notifications of the cases. Asking the server would need a letter.
   mail: ({ smtpUrl }) => smtpUrl === null ? null : async () => ({}),
 };

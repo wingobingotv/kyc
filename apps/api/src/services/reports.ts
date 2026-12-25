@@ -13,6 +13,8 @@ export const REPORT_JOB = "WRITE_REPORT";
 export const TEXT_JOB = "WRITE_REPORT_TEXT";
 /** About an hour of conversation. The end matters more than the beginning. */
 const MOST_LINES = 400;
+/** Together with the lines above, what fits into the context of infra/writer/start.sh with something to spare. The end of a conversation counts more than its beginning. */
+const MOST_CHARACTERS = 40_000;
 
 export interface ReportInput { writer: "own" | "outside" | "none"; outside_permission: string | null; language: string }
 export const reportSettings = (tx: Tx, tenantId: string): Promise<ReportSettings> => tx.reportSettings.findUniqueOrThrow({ where: { tenantId } });
@@ -107,13 +109,15 @@ export async function writeText(app: App, tenant: Tenant, caseId: string): Promi
     const writer = writerFor(app, await reportSettings(tx, tenant.id));
     // Another company never gets what was said, only the coded findings. They name nobody.
     const said = writer && !writer.outside ? await tx.transcriptLine.findMany({ where: { recording: { caseId, deletedAt: null } }, orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: MOST_LINES }) : [];
-    return { row, writer, said: said.reverse() };
+    return { row, writer, spoken: said.map((l) => ({ id: l.id, speaker: l.speaker, text: cipher.readText(l.textEnc, `line:${l.id}`) })) };
   });
   if (!found) return;
-  const { row, writer, said } = found;
+  const { row, writer, spoken } = found;
   if (!writer) return noText(app, tenant, caseId, "OFF");
   const report = row.content as unknown as Report;
-  const lines: SpokenLine[] = said.map((l, i) => ({ id: `L${i + 1}`, speaker: l.speaker, text: cipher.readText(l.textEnc, `line:${l.id}`) }));
+  let left = MOST_CHARACTERS;
+  const said = spoken.filter((l) => (left -= l.text.length) >= 0).reverse();
+  const lines: SpokenLine[] = said.map(({ speaker, text }, i) => ({ id: `L${i + 1}`, speaker, text }));
   const sources = [...report.findings, ...lines.map((l, i) => ({ id: l.id, evidence: [ref("line", "line", said[i]!.id)] }))];
   const { answer, used } = await writer.write(writerPrompt(report, lines, row.language), SENTENCES_SCHEMA);
   const { sentences, dropped } = checkSentences(answer, sources);

@@ -9,6 +9,7 @@
 - **Desk.** Overview with numbers, filters, requests for a verification by hand, taking, assigning and escalating cases. After an escalation only a senior reviewer decides.
 - **Reports.** One for each case that reaches a reviewer, in versions. Facts, results of software, open points and decisions of people are marked. Every finding leads to its evidence on the page. It suggests what to do next; the decision stays with a person.
 - **Text of a language model** stands in its own box, marked as AI. Sentences without evidence, or about feelings, honesty or the decision, are dropped and counted.
+- **Our own language model** (DEV-425) runs as two Docker services on the server and needs no manual step. It is measured there with `infra/measure-writer.sh`, never on a development machine.
 - **AI assistants.** Name, voice, speed, face, languages, procedures and manner of speaking. What an assistant may do cannot be changed there.
 - **Services.** Language model, voice and speech recognition with model, order and fallback; who checks documents; a connection test. Keys are never shown.
 - **Calls and recording** on a page instead of the command line.
@@ -27,7 +28,9 @@
 
 ## Known limits
 
-1. **No language model has been measured for reports.** The path is built and tested with a stand-in. Reports work without one.
+1. **The language model has not been measured yet.** Its start, download and requests were tested with stand-ins only. That llama.cpp's image for graphics cards also runs without one follows from how it is built; its makers do not test it, so the first start on the server has to show it. Reports work without a model.
+   - A graphics card is used by itself only if Docker passes cards on by default. Compose cannot ask for a card "if there is one".
+   - The internal address has no password. Only the `worker` is in its network.
 2. **Not tried:** no real key was used for the connection tests, and no container was built, because the development machine has no Docker.
 3. An administrator can create a reviewer's account. That one person does not hold both roles is therefore only visible in the audit log, not prevented.
 4. Costs are our own count, not the bill. Storage, the call server and our own check software have no price per use; enter them as fixed costs. If the officer dies during a call, its last use may be missing.
@@ -46,6 +49,7 @@
 - Nobody can change their own account, so one administrator always remains.
 - A closed account or a new role ends all its sessions at once, and its cases go back to the others.
 - Transcripts reach only a language model on our own server. When a recording is deleted, the sentences made from it are deleted too.
+- The language model has no internet, no database and no files. The service that downloads it has the internet but sees no data. The file must have a fixed checksum.
 - What people say in a call is given to the model as data. Its answer can only become sentences with evidence, never an action.
 - The values of a signal are encrypted, and deleted after one year.
 

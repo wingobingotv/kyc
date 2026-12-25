@@ -927,5 +927,8 @@
   "action.settings.reports": "Settings: reports",
   "action.settings.speech": "Settings: speech",
   "action.support.handled": "Help answered",
-  "action.webhook.redeliver": "Webhook sent again"
+  "action.webhook.redeliver": "Webhook sent again",
+  "service.writer": "Our own language model",
+  "service.writer.for": "Summaries in reports",
+  "serviceError.NOT_READY": "Not ready. After an update it first downloads and loads its model"
 }

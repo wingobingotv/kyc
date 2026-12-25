@@ -62,7 +62,7 @@ describe("whether the services answer", () => {
   it("shows what each offers, and never a key", async () => {
     expect((await status()).azure).toMatchObject({ configured: null, ok: null });
     setUp();
-    expect(await checkProviders(w.app, send)).toBe(8);
+    expect(await checkProviders(w.app, send)).toBe(9);
     const now = await status();
     expect(now.google).toMatchObject({ configured: true, ok: true, offers: { models: [{ id: "quick-1", name: "Quick" }] } });
     expect(now.openai).toMatchObject({ configured: true, ok: false, code: "KEY_REFUSED" });
@@ -82,7 +82,7 @@ describe("whether the services answer", () => {
     expect(await checkProviders(w.app, send)).toBe(1);
     expect((await status()).azure).toMatchObject({ ok: false, code: "HTTP_503", checking: false, offers: { voices: [{ id: "fa-IR-DilaraNeural" }] } });
     w.advance(31 * 60_000);
-    expect(await checkProviders(w.app, send)).toBe(8);
+    expect(await checkProviders(w.app, send)).toBe(9);
   });
 });
 

@@ -40,7 +40,9 @@ x-api-env: &api-env
   ENGINE_TOKEN: ${ENGINE_TOKEN:-}
   # Turns declarations into text only for platforms whose administrators chose ElevenLabs.
   ELEVEN_API_KEY: ${ELEVEN_API_KEY:-}
-  # Who writes sentences for reports. Empty: reports hold findings only. See "Reports" in README.md.
+  # Who writes sentences for reports: the service `writer` below, unless WRITER_URL names another server. See "Reports" in README.md.
+  OWN_WRITER: ${OWN_WRITER:-gemma-4-e4b}
+  OWN_WRITER_URL: http://writer:8080
   WRITER_URL: ${WRITER_URL:-}
   WRITER_MODEL: ${WRITER_MODEL:-}
   WRITER_OUTSIDE: ${WRITER_OUTSIDE:-}
@@ -119,7 +121,7 @@ services:
     tmpfs: [/tmp]
     # It takes each finished file from here, encrypts it into the object storage and deletes it.
     volumes: ["recordings:/recordings"]
-    networks: [data, public]
+    networks: [data, public, writer]
     depends_on: { setup: { condition: service_completed_successfully } }
     # The worker writes the time after every round, so one that hangs is seen as well as one that died.
     healthcheck: { test: ["CMD", "node", "-e", "process.exit(Date.now()-Number(require('fs').readFileSync('/tmp/worker-alive','utf8'))<120000?0:1)"], interval: 30s, timeout: 5s, retries: 3, start_period: 30s }
@@ -156,6 +158,42 @@ services:
     # Measured: 3.3 GB with both speech models in use. More than this would take memory from the database.
     mem_limit: 6g
     healthcheck: { test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/healthz', timeout=4)"], interval: 30s, timeout: 5s, retries: 3, start_period: 60s }
+
+  # ---- The language model for reports. OWN_WRITER=off in .env switches it off.
+  # Nothing waits for these two: until the model is there, reports simply have no summary yet.
+  # This one fetches the model on the first start and keeps it in a volume. It has the internet, but nothing of ours.
+  writer-model:
+    <<: *service
+    image: kyc-writer
+    build: { context: ., target: writer }
+    command: ["/writer/download.sh"]
+    environment: { OWN_WRITER: "${OWN_WRITER:-gemma-4-e4b}", NVIDIA_VISIBLE_DEVICES: void }
+    read_only: true
+    tmpfs: [/tmp]
+    volumes: ["writer-models:/models"]
+    networks: [public]
+    healthcheck: { disable: true }
+
+  # This one reads transcripts. It has no internet, no database and no files, and only the worker reaches it.
+  writer:
+    <<: *service
+    image: kyc-writer
+    build: { context: ., target: writer }
+    # A graphics card is used when Docker passes one on. Without one these two change nothing.
+    environment: { OWN_WRITER: "${OWN_WRITER:-gemma-4-e4b}", NVIDIA_VISIBLE_DEVICES: all, NVIDIA_DRIVER_CAPABILITIES: "compute,utility" }
+    read_only: true
+    tmpfs: [/tmp]
+    volumes: ["writer-models:/models:ro"]
+    networks: [writer]
+    depends_on: { writer-model: { condition: service_started } }
+    # When processors or memory run short, everything else goes first: it gets the smallest share, and it is the first to be ended.
+    cpu_shares: 128
+    oom_score_adj: 900
+    # The same number twice: no swapping.
+    mem_limit: 12g
+    memswap_limit: 12g
+    # The first start includes the download.
+    healthcheck: { test: ["CMD-SHELL", "[ \"$$OWN_WRITER\" = off ] || curl -fsS -o /dev/null http://127.0.0.1:8080/health"], interval: 30s, timeout: 5s, retries: 3, start_period: 2h }
 
   # ---- Voice calls. Both start only when COMPOSE_PROFILES in .env contains `calls`.
   # The media server. A separate one: it shares no room, key or port with the live shows.
@@ -298,6 +336,8 @@ networks:
   # No way out to the internet, and no way in for the two sites.
   data: { internal: true }
   public: {}
+  # Only the worker and the language model.
+  writer: { internal: true }
 
 volumes:
   postgres: { name: kyc-postgres }
@@ -305,3 +345,5 @@ volumes:
   # Files that are not encrypted yet, for minutes. Not in the backup.
   recordings: { name: kyc-recordings }
   redis: { name: kyc-redis }
+  # Can be downloaded again at any time. Not in the backup.
+  writer-models: { name: kyc-writer-models }

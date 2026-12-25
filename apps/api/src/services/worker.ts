@@ -1,4 +1,5 @@
 import type { EngineOutcome } from "../adapters/engines.js";
+import { WRITER_TIMEOUT_MS } from "../adapters/writer.js";
 import { asPlatform, cipherFor, forTenant, type App } from "../core/app.js";
 import { newToken, uuid } from "../core/crypto.js";
 import { OUTBOUND, signRequest } from "../core/signing.js";
@@ -29,7 +30,9 @@ const DECLARATION_DELAYS = [5 * SECOND, 20 * SECOND];
 /** Listening to half a minute can take longer than that on a small server. */
 const DECLARATION_LEASE = 6 * MINUTE;
 /** Longer than the writer is waited for. */
-const TEXT_LEASE = 12 * MINUTE;
+const TEXT_LEASE = WRITER_TIMEOUT_MS + 2 * MINUTE;
+/** How long a report waits for a language model that is still being set up. After that it says that there is no summary. */
+const TEXT_PATIENCE = 24 * HOUR;
 
 type Queue = "webhook_deliveries" | "notifications" | "jobs";
 interface Claimed { id: string; tenant_id: string; attempts: number }
@@ -171,6 +174,18 @@ export async function makeReports(app: App): Promise<number> {
 
 /** One at a time: a model of our own keeps the server busy. */
 export async function writeReportTexts(app: App): Promise<number> {
+  if (app.writer?.ready) {
+    const [oldest] = await asPlatform(app, (tx) => tx.job.findMany({ where: { kind: TEXT_JOB, status: "QUEUED", nextAttemptAt: { lte: app.now() } }, orderBy: { createdAt: "asc" }, take: 1 }));
+    if (!oldest) return 0;
+    // Waiting is not a failed attempt.
+    if (!(await app.writer.ready())) {
+      if (app.now().getTime() - oldest.createdAt.getTime() < TEXT_PATIENCE) return 0;
+      await noText(app, await tenantOf(app, oldest.tenantId), oldest.caseId, "FAILED");
+      await forTenant(app, oldest.tenantId, (tx) => tx.job.update({ where: { id: oldest.id }, data: { status: "DEAD", lastError: "WRITER_NOT_READY" } }));
+      app.log.error({ job: oldest.id }, "the language model was not ready for a day, report stays without text");
+      return 1;
+    }
+  }
   const rows = await claim(app, "jobs", 1, TEXT_JOB, TEXT_LEASE);
   for (const row of rows) {
     const tenant = await tenantOf(app, row.tenant_id);

@@ -927,5 +927,8 @@
   "action.settings.reports": "تنظیمات: گزارش‌ها",
   "action.settings.speech": "تنظیمات: گفتار",
   "action.support.handled": "پاسخ به درخواست کمک",
-  "action.webhook.redeliver": "ارسال دوبارهٔ وب‌هوک"
+  "action.webhook.redeliver": "ارسال دوبارهٔ وب‌هوک",
+  "service.writer": "مدل زبانی خودمان",
+  "service.writer.for": "خلاصهٔ گزارش‌ها",
+  "serviceError.NOT_READY": "آماده نیست. پس از به‌روزرسانی، ابتدا مدلش را دانلود و بارگذاری می‌کند"
 }

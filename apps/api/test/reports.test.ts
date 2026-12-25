@@ -242,6 +242,32 @@ describe("the report of a case", () => {
     expect((await w.read((tx) => tx.usageRecord.findMany())).map((u) => [u.unit, u.amount])).toEqual([["LLM_INPUT_TOKENS", 1000], ["LLM_OUTPUT_TOKENS", 50]]);
   });
 
+  it("waits for a language model that is still being set up, but not for ever", async () => {
+    let up = false;
+    const model = writer({ ready: async () => up });
+    w.app.writer = model;
+    const first = await finished(true);
+    await makeReports(w.app);
+    const text = async (): Promise<string> => (await w.read((tx) => tx.report.findFirstOrThrow({ orderBy: { version: "desc" } }))).textStatus;
+    const job = (): Promise<{ attempts: number; status: string }> => w.read((tx) => tx.job.findFirstOrThrow({ where: { kind: "WRITE_REPORT_TEXT" }, orderBy: { createdAt: "desc" } }));
+    for (let i = 0; i < 10; i++) { expect(await writeReportTexts(w.app)).toBe(0); w.advance(60 * 60_000); }
+    expect(await job()).toMatchObject({ attempts: 0, status: "QUEUED" });
+    up = true;
+    expect(await writeReportTexts(w.app)).toBe(1);
+    expect(await text()).toBe("WRITTEN");
+
+    up = false;
+    const reviewer = await w.admin(tenant, "REVIEWER");
+    await reviewer.post(at(first));
+    await makeReports(w.app);
+    expect(await writeReportTexts(w.app)).toBe(0);
+    w.advance(25 * 3_600_000);
+    expect(await writeReportTexts(w.app)).toBe(1);
+    expect(await text()).toBe("FAILED");
+    expect(await job()).toMatchObject({ attempts: 0, status: "DEAD" });
+    expect(model.prompts).toHaveLength(1);
+  });
+
   it("is complete even when the writer never answers", async () => {
     w.app.writer = writer({ write: async () => { throw Object.assign(new Error("down"), { code: "WRITER_503" }); } });
     const caseId = await finished();

@@ -560,7 +560,7 @@ paths:
     post:
       summary: Ask a service now. The worker does it within seconds
       security: [{ adminSession: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, enum: [google, openai, azure, elevenlabs, liveavatar, engine, media, mail] } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, enum: [google, openai, azure, elevenlabs, liveavatar, engine, writer, media, mail] } } } } } }
       responses: { "202": { description: Asked }, default: { $ref: "#/components/responses/Error" } }
   /admin/officers:
     get: { summary: AI officers, security: [{ adminSession: [] }], responses: { "200": { description: Officers }, default: { $ref: "#/components/responses/Error" } } }

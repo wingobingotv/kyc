@@ -1,4 +1,4 @@
-# One file, one image per service: `--target api | web | admin | engine | officer | simulator`.
+# One file, one image per service: `--target api | web | admin | engine | writer | officer | simulator`.
 FROM node:24-bookworm-slim AS base
 # openssl: Prisma's migration engine. ca-certificates: webhooks and mail.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -72,6 +72,17 @@ COPY --from=engine-models /models /models
 COPY apps/engine/kyc_engine ./kyc_engine
 USER nobody
 CMD ["uvicorn", "--factory", "kyc_engine.app:from_environment", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
+
+# ---- The language model for reports: llama.cpp for NVIDIA cards and for processors. The model itself is not in the image but in a volume.
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda-b13681@sha256:c6ad467a2ce52c369a72e9f81140c0ebfd725b176f1351dfdb247d8d96d79f47 AS writer
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# A new volume takes over the owner of this folder.
+RUN install -d -o nobody -g nogroup /models
+COPY infra/writer /writer
+ENV HOME=/tmp
+USER nobody
+ENTRYPOINT ["sh"]
+CMD ["/writer/start.sh"]
 
 # ---- The AI officer for voice calls (Python)
 FROM python:3.13-slim-bookworm AS officer
